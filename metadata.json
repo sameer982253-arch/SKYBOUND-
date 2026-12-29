@@ -1,0 +1,6 @@
+{
+  "name": "Skybound",
+  "description": "A sunlit 3D vertical parkour ascent through floating ruins, copper foundries, cloud spires, and the solar zenith with procedural PBR materials, smooth landscape touch controls, and a local leaderboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
