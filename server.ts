@@ -479,6 +479,32 @@ async function startServer(): Promise<void> {
     clearInterval(pingTimer);
   });
 
+  // Android TWA Digital Asset Links: removes Chrome URL bar when APK opens.
+  // Supports ASSETLINKS_JSON env var (e.g. on Render) or public/.well-known/assetlinks.json.
+  app.get('/.well-known/assetlinks.json', (_req, res) => {
+    const envJson = process.env.ASSETLINKS_JSON?.trim();
+    if (envJson) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.send(envJson);
+      return;
+    }
+    const candidates = [
+      path.resolve(__dirname, '.well-known', 'assetlinks.json'),
+      path.resolve(__dirname, 'dist', '.well-known', 'assetlinks.json'),
+      path.resolve(process.cwd(), 'public', '.well-known', 'assetlinks.json'),
+    ];
+    for (const filePath of candidates) {
+      if (fs.existsSync(filePath)) {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.sendFile(filePath);
+        return;
+      }
+    }
+    res.status(404).setHeader('Content-Type', 'application/json; charset=utf-8').send('[]');
+  });
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
