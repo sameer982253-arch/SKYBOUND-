@@ -53,11 +53,18 @@ function getBackendBaseUrl(): string {
   try {
     const raw = (import.meta as unknown as { env?: Record<string, string | undefined> }).env
       ?.VITE_BACKEND_URL;
-    if (typeof raw === 'string' && raw.trim().length > 0) {
-      return raw.trim().replace(/\/+$/, '');
+    if (typeof raw === 'string') {
+      let cleaned = raw.trim().replace(/^['"]+|['"]+$/g, '').trim();
+      if (cleaned.length > 0) {
+        if (!/^https?:\/\//i.test(cleaned)) {
+          cleaned = `https://${cleaned}`;
+        }
+        const parsed = new URL(cleaned);
+        return parsed.origin;
+      }
     }
   } catch {
-    // Fallback to same-origin when env is unavailable
+    // Fallback to same-origin when env is invalid or unavailable
   }
   return '';
 }
@@ -307,10 +314,15 @@ export class MultiplayerClient {
     this.error = null;
     this.emitStatus();
 
-    const url = resolveWsUrl();
+    const remoteBase = getBackendBaseUrl();
+    if (remoteBase && this.reconnectAttempts === 0) {
+      // Wake up sleeping Render free-tier servers in parallel with first socket attempt
+      void fetch(`${remoteBase}/api/health`, { cache: 'no-store' }).catch(() => {});
+    }
 
     let ws: WebSocket;
     try {
+      const url = resolveWsUrl();
       ws = new WebSocket(url);
     } catch {
       this.connecting = false;
@@ -505,7 +517,7 @@ export class MultiplayerClient {
 
   private scheduleReconnect(): void {
     if (this.destroyed || this.reconnectTimer !== null) return;
-    const delay = Math.min(8000, 900 * Math.pow(1.6, this.reconnectAttempts));
+    const delay = Math.min(4000, 900 * Math.pow(1.45, this.reconnectAttempts));
     this.reconnectAttempts += 1;
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;

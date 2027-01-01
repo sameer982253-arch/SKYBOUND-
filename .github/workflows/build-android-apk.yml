@@ -46,9 +46,18 @@ jobs:
         env:
           VITE_BACKEND_URL: ${{ github.event.inputs.backend_url || vars.VITE_BACKEND_URL || secrets.VITE_BACKEND_URL || '' }}
         run: |
-          if [ -z "$VITE_BACKEND_URL" ]; then
+          CLEAN_URL=$(printf '%s' "$VITE_BACKEND_URL" | tr -d '\r\n"' | xargs)
+          if [ -z "$CLEAN_URL" ]; then
             echo "::warning::VITE_BACKEND_URL is not set. Add it in Settings -> Secrets and variables -> Actions for live online multiplayer!"
+          elif echo "$CLEAN_URL" | grep -q "dashboard.render.com"; then
+            echo "::error::VITE_BACKEND_URL points to dashboard.render.com instead of your public *.onrender.com service URL!"
+            exit 1
           else
+            case "$CLEAN_URL" in
+              http://*|https://*) ;;
+              *) CLEAN_URL="https://$CLEAN_URL" ;;
+            esac
+            export VITE_BACKEND_URL="$CLEAN_URL"
             echo "Building with remote multiplayer backend configured."
           fi
           npm run build
