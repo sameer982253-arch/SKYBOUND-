@@ -14,18 +14,19 @@ import type {
 export const PHYSICS = {
   GRAVITY: 26.0,
   RUN_SPEED: 8.6,
-  SPRINT_SPEED: 11.2,
+  SPRINT_SPEED: 14.0,
   GROUND_ACCEL: 58.0,
   GROUND_DECEL: 46.0,
   AIR_ACCEL: 28.0,
   AIR_DRAG: 3.8,
-  JUMP_VELOCITY: 12.6,
+  JUMP_VELOCITY: 13.0,
   JUMP_CUT_MULT: 0.48,
   COYOTE_TIME: 0.15,
   JUMP_BUFFER_TIME: 0.16,
-  DASH_SPEED: 18.0,
-  DASH_DURATION: 0.18,
-  DASH_COOLDOWN: 1.2,
+  DASH_SPEED: 22.5,
+  DASH_DURATION: 0.22,
+  DASH_COOLDOWN: 0.85,
+  DASH_BUFFER_TIME: 0.16,
   PLAYER_RADIUS: 0.42,
   PLAYER_HEIGHT: 1.72,
   MANTLE_MAX_HEIGHT: 1.0,
@@ -53,6 +54,7 @@ export function createInitialPlayerState(): PlayerState {
     jumpBufferTimer: 0,
     dashCooldown: 0,
     dashTimer: 0,
+    dashBufferTimer: 0,
     dashDirX: 0,
     dashDirZ: -1,
     dashAvailable: true,
@@ -67,6 +69,12 @@ export function createInitialPlayerState(): PlayerState {
     squashY: 1,
     lastLandSpeed: 0,
     hitstopTimer: 0,
+    boostTimer: 0,
+    inWind: false,
+    onIce: false,
+    inGust: false,
+    airFlipTimer: 0,
+    landRecovery: 0,
     reachedSummit: false,
   };
 }
@@ -85,6 +93,23 @@ export function createRuntimePlatforms(defs: PlatformDef[]): RuntimePlatformStat
     prevAngle: def.rotY ?? def.rotating?.phase ?? 0,
     crumbleState: 'solid',
     crumbleTimer: 0,
+    blinkState: 'solid',
+    sweeperAngle: def.sweeper?.phase ?? 0,
+    ringCooldown: 0,
+    boostPulse: 0,
+    geyserState: 'idle',
+    geyserCooldown: 0,
+    pendulumAngle: def.pendulum?.phase ?? 0,
+    seesawTilt: 0,
+    searchlightAngle: def.searchlight?.phase ?? 0,
+    searchlightAlert: false,
+    searchlightCooldown: 0,
+    pistonState: 'up',
+    pistonHeight: def.piston?.liftHeight ?? 4.8,
+    pistonCooldown: 0,
+    shockwaveRadius: 0,
+    shockwaveActive: false,
+    shockwaveCooldown: 0,
     bouncePulse: 0,
   }));
 }
@@ -127,6 +152,107 @@ export function advancePlatforms(
       }
     }
 
+    if (p.def.blink) {
+      const { period, onRatio, phase } = p.def.blink;
+      const t = ((simTime + phase) % period + period) % period;
+      const onTime = period * onRatio;
+      if (t < onTime - 0.65) {
+        p.blinkState = 'solid';
+      } else if (t < onTime) {
+        p.blinkState = 'warn';
+      } else {
+        p.blinkState = 'gone';
+      }
+    }
+
+    if (p.def.sweeper) {
+      p.sweeperAngle += p.def.sweeper.speed * dt;
+    }
+
+    if (p.ringCooldown > 0) {
+      p.ringCooldown = Math.max(0, p.ringCooldown - dt);
+    }
+
+    if (p.boostPulse > 0) {
+      p.boostPulse = Math.max(0, p.boostPulse - dt * 3.5);
+    }
+
+    if (p.geyserCooldown > 0) {
+      p.geyserCooldown = Math.max(0, p.geyserCooldown - dt);
+    }
+
+    if (p.def.geyser) {
+      const g = p.def.geyser;
+      const t = ((simTime + g.phase) % g.period + g.period) % g.period;
+      if (t < g.activeDuration) {
+        p.geyserState = 'erupt';
+      } else if (t > g.period - 0.95) {
+        p.geyserState = 'warn';
+      } else {
+        p.geyserState = 'idle';
+      }
+    }
+
+    if (p.def.pendulum) {
+      const pd = p.def.pendulum;
+      p.pendulumAngle = Math.sin(simTime * pd.speed + pd.phase) * pd.maxAngle;
+    }
+
+    if (p.def.seesaw) {
+      p.seesawTilt = dampValue(p.seesawTilt, 0, 1.8, dt);
+    }
+
+    // INSIDE / Little Nightmares: Sweeping Watcher Eye Searchlight
+    if (p.def.searchlight) {
+      p.searchlightAngle += p.def.searchlight.speed * dt;
+      p.searchlightCooldown = Math.max(0, p.searchlightCooldown - dt);
+      p.searchlightAlert = false;
+    }
+
+    // INSIDE: Heavy Hydraulic Piston Press cycle (up -> warn -> slam -> lift)
+    if (p.def.piston) {
+      const ps = p.def.piston;
+      p.pistonCooldown = Math.max(0, p.pistonCooldown - dt);
+      const t = (((simTime + ps.phase) % ps.period) + ps.period) % ps.period;
+      const frac = t / ps.period;
+      if (frac < 0.45) {
+        p.pistonState = 'up';
+        p.pistonHeight = ps.liftHeight;
+      } else if (frac < 0.62) {
+        // Subtle rumble telegraph before dropping
+        p.pistonState = 'warn';
+        p.pistonHeight = ps.liftHeight - 0.35 + Math.sin(simTime * 48) * 0.14;
+      } else if (frac < 0.72) {
+        // Rapid crushing slam straight down onto the deck!
+        const dropT = (frac - 0.62) / 0.1;
+        p.pistonState = 'slam';
+        p.pistonHeight = Math.max(0, ps.liftHeight * (1 - dropT * dropT));
+      } else if (frac < 0.84) {
+        p.pistonState = 'slam';
+        p.pistonHeight = 0;
+      } else {
+        // Slow heavy hydraulic lift back up
+        const liftT = (frac - 0.84) / 0.16;
+        p.pistonState = 'lift';
+        p.pistonHeight = ps.liftHeight * liftT;
+      }
+    }
+
+    // INSIDE: Sonic Shockwave Pulse Ring expanding across generator deck
+    if (p.def.shockwave) {
+      const sw = p.def.shockwave;
+      p.shockwaveCooldown = Math.max(0, p.shockwaveCooldown - dt);
+      const t = (((simTime + sw.phase) % sw.period) + sw.period) % sw.period;
+      const activeDur = sw.period * 0.58;
+      if (t < activeDur) {
+        p.shockwaveActive = true;
+        p.shockwaveRadius = (t / activeDur) * sw.maxRadius;
+      } else {
+        p.shockwaveActive = false;
+        p.shockwaveRadius = 0;
+      }
+    }
+
     if (p.bouncePulse > 0) {
       p.bouncePulse = Math.max(0, p.bouncePulse - dt * 3.8);
     }
@@ -140,7 +266,8 @@ export function collectColliders(
   out.length = 0;
   for (let i = 0; i < platforms.length; i++) {
     const p = platforms[i];
-    if (p.crumbleState === 'gone') continue;
+    if (p.crumbleState === 'gone' || p.blinkState === 'gone') continue;
+    if (p.def.kind === 'wind' || p.def.kind === 'ring_gate' || p.def.kind === 'geyser' || p.def.kind === 'gust') continue;
 
     const dx = p.cx - p.prevCx;
     const dy = p.cy - p.prevCy;
@@ -222,6 +349,10 @@ export function collectColliders(
         dz,
         dAngle,
         bounceVelocity: p.def.bounceVelocity ?? 0,
+        boost: p.def.boost,
+        conveyor: p.def.conveyor,
+        seesawAxis: p.def.seesaw?.axis,
+        seesawTilt: p.seesawTilt,
       });
     }
   }
@@ -328,6 +459,8 @@ export function resetPlayerToCheckpoint(
   player.coyoteTimer = PHYSICS.COYOTE_TIME;
   player.jumpBufferTimer = 0;
   player.dashTimer = 0;
+  player.dashBufferTimer = 0;
+  player.dashCooldown = 0;
   player.dashAvailable = true;
   player.mantleTimer = 0;
   player.squashX = 1.22;
@@ -399,11 +532,61 @@ export function stepPlayerPhysics(
   // Cooldowns & buffers
   player.dashCooldown = Math.max(0, player.dashCooldown - dt);
   player.mantleTimer = Math.max(0, player.mantleTimer - dt);
+  player.boostTimer = Math.max(0, player.boostTimer - dt);
+  player.airFlipTimer = Math.max(0, player.airFlipTimer - dt);
+  player.landRecovery = Math.max(0, player.landRecovery - dt);
+  player.inWind = false;
+  player.inGust = false;
+
+  // Carry conveyor drift, ice state, and dynamic tilting seesaw physics from platform underneath
+  let standingOnIce = false;
+  if (player.grounded && player.groundPlatformId) {
+    const plat = getPlatformById(platforms, player.groundPlatformId);
+    if (plat) {
+      if (plat.def.kind === 'ice') {
+        standingOnIce = true;
+      }
+      if (plat.def.conveyor) {
+        const cv = plat.def.conveyor;
+        const mag = Math.hypot(cv.dirX, cv.dirZ) || 1;
+        player.x += (cv.dirX / mag) * cv.speed * dt;
+        player.z += (cv.dirZ / mag) * cv.speed * dt;
+      }
+      if (plat.def.seesaw) {
+        const sw = plat.def.seesaw;
+        const rx = player.x - plat.cx;
+        const rz = player.z - plat.cz;
+        const cos = Math.cos(-plat.angle);
+        const sin = Math.sin(-plat.angle);
+        const lx = rx * cos + rz * sin;
+        const lz = -rx * sin + rz * cos;
+        const offset = sw.axis === 'x' ? lx : lz;
+        const halfSpan = Math.max(1.5, (sw.axis === 'x' ? plat.def.w : plat.def.d) * 0.45);
+        const norm = Math.max(-1, Math.min(1, offset / halfSpan));
+        const targetTilt = norm * sw.maxTilt;
+        plat.seesawTilt = dampValue(plat.seesawTilt, targetTilt, 6.2, dt);
+        // Gentle downhill slide along tilted seesaw plank
+        const slideAcc = Math.sin(plat.seesawTilt) * 9.5;
+        const slideLocalX = sw.axis === 'x' ? slideAcc * dt : 0;
+        const slideLocalZ = sw.axis === 'z' ? slideAcc * dt : 0;
+        const wd = boxLocalToWorldDelta(slideLocalX, slideLocalZ, plat.angle);
+        player.vx += wd.wx;
+        player.vz += wd.wz;
+      }
+    }
+  }
+  player.onIce = standingOnIce;
 
   if (input.jumpJustPressed) {
     player.jumpBufferTimer = PHYSICS.JUMP_BUFFER_TIME;
   } else {
     player.jumpBufferTimer = Math.max(0, player.jumpBufferTimer - dt);
+  }
+
+  if (input.dashJustPressed) {
+    player.dashBufferTimer = PHYSICS.DASH_BUFFER_TIME;
+  } else {
+    player.dashBufferTimer = Math.max(0, player.dashBufferTimer - dt);
   }
 
   if (player.grounded) {
@@ -431,24 +614,25 @@ export function stepPlayerPhysics(
     wishZ = 0;
   }
 
-  // Dash initiation (edge-triggered, works in air or on ground)
-  if (input.dashJustPressed && player.dashCooldown <= 0 && player.dashAvailable) {
+  // Dash initiation (buffered, works on ground or in air)
+  if (player.dashBufferTimer > 0 && player.dashCooldown <= 0 && player.dashAvailable) {
     const dx = wishMag > 0.15 ? wishX : -Math.sin(player.yaw);
     const dz = wishMag > 0.15 ? wishZ : -Math.cos(player.yaw);
     const len = Math.hypot(dx, dz) || 1;
     player.dashDirX = dx / len;
     player.dashDirZ = dz / len;
     player.dashTimer = PHYSICS.DASH_DURATION;
+    player.dashBufferTimer = 0;
     player.dashCooldown = PHYSICS.DASH_COOLDOWN;
     player.dashAvailable = false;
     player.vx = player.dashDirX * PHYSICS.DASH_SPEED;
     player.vz = player.dashDirZ * PHYSICS.DASH_SPEED;
-    player.vy = Math.max(player.vy, 2.2);
+    player.vy = Math.max(player.vy, 3.0);
     player.grounded = false;
     player.groundPlatformId = null;
     player.yaw = Math.atan2(-player.dashDirX, -player.dashDirZ);
-    player.squashX = 0.82;
-    player.squashY = 1.2;
+    player.squashX = 0.8;
+    player.squashY = 1.24;
 
     events.push({
       type: 'dash',
@@ -459,19 +643,30 @@ export function stepPlayerPhysics(
     });
   }
 
-  // Horizontal velocity update
-  const targetMaxSpeed = input.sprint ? PHYSICS.SPRINT_SPEED : PHYSICS.RUN_SPEED;
+  // Horizontal velocity update (ice skating momentum vs crisp stone grip!)
+  const iceSpeedMult = player.onIce ? 1.24 : 1.0;
+  const targetMaxSpeed = (input.sprint ? PHYSICS.SPRINT_SPEED : PHYSICS.RUN_SPEED) * iceSpeedMult;
   if (player.dashTimer > 0) {
     player.dashTimer = Math.max(0, player.dashTimer - dt);
     player.vx = player.dashDirX * PHYSICS.DASH_SPEED;
     player.vz = player.dashDirZ * PHYSICS.DASH_SPEED;
+  } else if (player.boostTimer > 0) {
+    // Allow steering gently during boost pad surge while preserving forward momentum
+    player.vx = dampValue(player.vx, wishX * Math.max(targetMaxSpeed, 14.5), 1.8, dt);
+    player.vz = dampValue(player.vz, wishZ * Math.max(targetMaxSpeed, 14.5), 1.8, dt);
   } else {
     const targetVx = wishX * targetMaxSpeed;
     const targetVz = wishZ * targetMaxSpeed;
     const accel = player.grounded
-      ? wishMag > 0.05
-        ? PHYSICS.GROUND_ACCEL
-        : PHYSICS.GROUND_DECEL
+      ? player.onIce
+        ? wishMag > 0.05
+          ? 16.5
+          : 5.0
+        : wishMag > 0.05
+          ? input.sprint
+            ? PHYSICS.GROUND_ACCEL * 1.35
+            : PHYSICS.GROUND_ACCEL
+          : PHYSICS.GROUND_DECEL
       : wishMag > 0.05
         ? PHYSICS.AIR_ACCEL
         : PHYSICS.AIR_DRAG;
@@ -648,6 +843,7 @@ export function stepPlayerPhysics(
         player.grounded = false;
         player.coyoteTimer = 0;
         player.dashAvailable = true;
+        player.airFlipTimer = 0.52;
         player.squashX = 0.78;
         player.squashY = 1.28;
         bouncedThisFrame = true;
@@ -663,6 +859,37 @@ export function stepPlayerPhysics(
           z: player.z,
         });
         break;
+      }
+
+      // Trigger speed boost pad surge!
+      if (supportedBox.kind === 'boost' && supportedBox.boost) {
+        const b = supportedBox.boost;
+        const mag = Math.hypot(b.dirX, b.dirZ) || 1;
+        const dx = b.dirX / mag;
+        const dz = b.dirZ / mag;
+        player.vx = dx * b.speed;
+        player.vz = dz * b.speed;
+        if (b.liftY && b.liftY > 0) {
+          player.vy = Math.max(player.vy, b.liftY);
+          player.grounded = false;
+        }
+        player.yaw = Math.atan2(-dx, -dz);
+        player.boostTimer = 0.45;
+        player.dashAvailable = true;
+        player.squashX = 0.84;
+        player.squashY = 1.16;
+        const plat = getPlatformById(platforms, supportedBox.platformId);
+        if (plat && plat.boostPulse <= 0.1) {
+          plat.boostPulse = 1.0;
+          events.push({
+            type: 'boost',
+            intensity: 0.95,
+            x: player.x,
+            y: player.y + 0.3,
+            z: player.z,
+          });
+        }
+        if (b.liftY && b.liftY > 0) break;
       }
 
       // Trigger crumble slab telegraph!
@@ -741,6 +968,7 @@ export function stepPlayerPhysics(
   } else if (landedThisFrame && !bouncedThisFrame) {
     const impact = Math.min(1, Math.max(0.2, Math.abs(fallSpeedBeforeStep) / 26));
     player.lastLandSpeed = Math.abs(fallSpeedBeforeStep);
+    player.landRecovery = Math.min(0.32, 0.08 + impact * 0.22);
     player.squashX = 1 + impact * 0.24;
     player.squashY = 1 - impact * 0.26;
     if (Math.abs(fallSpeedBeforeStep) > 22) {
@@ -754,6 +982,224 @@ export function stepPlayerPhysics(
       y: player.y,
       z: player.z,
     });
+  }
+
+  // Trigger non-solid volumes: Wind Updrafts, Sky Dash Ring Gates & Spinning Sweeper Obstacles
+  for (let i = 0; i < platforms.length; i++) {
+    const plat = platforms[i];
+    if (Math.abs(player.y - plat.cy) > 22) continue;
+
+    if (plat.def.wind && plat.def.kind === 'wind') {
+      const w = plat.def.wind;
+      const distXZ = Math.hypot(player.x - plat.cx, player.z - plat.cz);
+      if (distXZ <= w.radius && player.y >= plat.cy - 0.8 && player.y <= plat.cy + w.height) {
+        player.inWind = true;
+        player.grounded = false;
+        player.dashAvailable = true;
+        player.vy = Math.min(w.lift * 0.85, player.vy + (PHYSICS.GRAVITY + w.lift) * dt);
+      }
+    }
+
+    if (plat.def.ringGate && plat.def.kind === 'ring_gate' && plat.ringCooldown <= 0) {
+      const rg = plat.def.ringGate;
+      const dist3 = Math.hypot(player.x - plat.cx, player.y + 0.9 - plat.cy, player.z - plat.cz);
+      if (dist3 <= rg.radius + 0.45) {
+        plat.ringCooldown = 1.1;
+        player.dashAvailable = true;
+        player.dashCooldown = 0;
+        const dirX = -Math.sin(player.yaw);
+        const dirZ = -Math.cos(player.yaw);
+        player.vx = dirX * Math.max(Math.hypot(player.vx, player.vz), rg.boostSpeed);
+        player.vz = dirZ * Math.max(Math.hypot(player.vx, player.vz), rg.boostSpeed);
+        player.vy = Math.max(player.vy, rg.liftY);
+        player.airFlipTimer = 0.46;
+        events.push({
+          type: 'ringGate',
+          intensity: 0.9,
+          x: plat.cx,
+          y: plat.cy,
+          z: plat.cz,
+        });
+      }
+    }
+
+    if (plat.def.sweeper && plat.crumbleState !== 'gone' && plat.blinkState !== 'gone') {
+      const sw = plat.def.sweeper;
+      const relY = player.y - plat.cy;
+      if (relY >= -0.25 && relY <= sw.height + 0.55) {
+        const dx = player.x - plat.cx;
+        const dz = player.z - plat.cz;
+        const cos = Math.cos(-plat.sweeperAngle);
+        const sin = Math.sin(-plat.sweeperAngle);
+        const lx = dx * cos + dz * sin;
+        const lz = -dx * sin + dz * cos;
+        if (Math.abs(lx) <= sw.length * 0.5 + 0.35 && Math.abs(lz) <= 0.55) {
+          const pushSign = lz >= 0 ? 1 : -1;
+          const wx = Math.sin(plat.sweeperAngle) * pushSign;
+          const wz = Math.cos(plat.sweeperAngle) * pushSign;
+          player.vx = wx * 11.5;
+          player.vz = wz * 11.5;
+          player.vy = Math.max(player.vy, 7.2);
+          player.grounded = false;
+          player.hitstopTimer = 0.04;
+          events.push({
+            type: 'sweeperHit',
+            intensity: 0.95,
+            x: player.x,
+            y: player.y + 0.8,
+            z: player.z,
+          });
+        }
+      }
+    }
+
+    // EMBER SPIRE EXCLUSIVE: Erupting Lava/Steam Geyser blast!
+    if (plat.def.geyser && plat.def.kind === 'geyser' && plat.geyserState === 'erupt') {
+      const g = plat.def.geyser;
+      const distXZ = Math.hypot(player.x - plat.cx, player.z - plat.cz);
+      if (distXZ <= g.radius + 0.35 && player.y >= plat.cy - 0.8 && player.y <= plat.cy + g.height) {
+        player.vy = Math.max(player.vy, g.lift);
+        player.grounded = false;
+        player.dashAvailable = true;
+        player.airFlipTimer = 0.52;
+        if (plat.geyserCooldown <= 0) {
+          plat.geyserCooldown = 0.7;
+          events.push({
+            type: 'geyser',
+            intensity: 1.0,
+            x: plat.cx,
+            y: plat.cy + 0.5,
+            z: plat.cz,
+          });
+        }
+      }
+    }
+
+    // EMBER SPIRE EXCLUSIVE: Swinging Iron Forge Pendulum Hammer!
+    if (plat.def.pendulum && plat.crumbleState !== 'gone' && plat.blinkState !== 'gone') {
+      const pd = plat.def.pendulum;
+      const pivotY = plat.cy + pd.height;
+      const swing = Math.sin(plat.pendulumAngle) * pd.length;
+      const bobX = plat.cx + (pd.axis === 'x' ? swing : 0);
+      const bobZ = plat.cz + (pd.axis === 'z' ? swing : 0);
+      const bobY = pivotY - Math.cos(plat.pendulumAngle) * pd.length;
+      const dist = Math.hypot(player.x - bobX, player.y + 0.9 - bobY, player.z - bobZ);
+      if (dist <= pd.radius + 0.58) {
+        const pushX = pd.axis === 'x' ? (player.x >= bobX ? 1 : -1) : (player.x - bobX);
+        const pushZ = pd.axis === 'z' ? (player.z >= bobZ ? 1 : -1) : (player.z - bobZ);
+        const mag = Math.hypot(pushX, pushZ) || 1;
+        player.vx = (pushX / mag) * 12.8;
+        player.vz = (pushZ / mag) * 12.8;
+        player.vy = Math.max(player.vy, 7.6);
+        player.grounded = false;
+        player.hitstopTimer = 0.05;
+        events.push({
+          type: 'pendulumHit',
+          intensity: 1.0,
+          x: bobX,
+          y: bobY,
+          z: bobZ,
+        });
+      }
+    }
+
+    // FROST SANCTUM EXCLUSIVE: Horizontal Blizzard Crosswind Gust Tunnel!
+    if (plat.def.gust && plat.def.kind === 'gust') {
+      const gt = plat.def.gust;
+      const distXZ = Math.hypot(player.x - plat.cx, player.z - plat.cz);
+      if (distXZ <= gt.radius + 0.3 && player.y >= plat.cy - 0.6 && player.y <= plat.cy + gt.height) {
+        const mag = Math.hypot(gt.dirX, gt.dirZ) || 1;
+        player.vx += (gt.dirX / mag) * gt.force * dt;
+        player.vz += (gt.dirZ / mag) * gt.force * dt;
+        player.inGust = true;
+      }
+    }
+
+    // INSIDE / Little Nightmares: Sweeping Watcher Eye Searchlight beam detection!
+    if (plat.def.searchlight && plat.crumbleState !== 'gone' && plat.blinkState !== 'gone') {
+      const sl = plat.def.searchlight;
+      const relY = player.y - plat.cy;
+      if (relY >= -0.6 && relY <= sl.towerHeight + 1.0) {
+        const dx = player.x - plat.cx;
+        const dz = player.z - plat.cz;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 0.6 && dist <= sl.range) {
+          const beamDirX = Math.sin(plat.searchlightAngle);
+          const beamDirZ = Math.cos(plat.searchlightAngle);
+          const dot = (dx * beamDirX + dz * beamDirZ) / dist;
+          if (dot >= Math.cos(sl.halfAngle)) {
+            plat.searchlightAlert = true;
+            if (plat.searchlightCooldown <= 0) {
+              plat.searchlightCooldown = 0.85;
+              const pushX = dx / dist;
+              const pushZ = dz / dist;
+              player.vx = pushX * 11.2;
+              player.vz = pushZ * 11.2;
+              player.vy = Math.max(player.vy, 6.2);
+              player.grounded = false;
+              player.hitstopTimer = 0.04;
+              events.push({
+                type: 'searchlightHit',
+                intensity: 1.0,
+                x: player.x,
+                y: player.y + 0.9,
+                z: player.z,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    // INSIDE: Heavy Hydraulic Piston Press crush check!
+    if (plat.def.piston && plat.pistonHeight <= 1.45 && plat.pistonState === 'slam' && plat.pistonCooldown <= 0) {
+      const ps = plat.def.piston;
+      const relY = player.y - plat.cy;
+      const dx = Math.abs(player.x - plat.cx);
+      const dz = Math.abs(player.z - plat.cz);
+      if (relY >= -0.4 && relY <= 1.8 && dx <= ps.width * 0.5 + 0.25 && dz <= ps.depth * 0.5 + 0.25) {
+        plat.pistonCooldown = 0.75;
+        const pushX = player.x >= plat.cx ? 1 : -1;
+        const pushZ = player.z >= plat.cz ? 1 : -1;
+        player.vx = pushX * 10.5;
+        player.vz = pushZ * 10.5;
+        player.vy = Math.max(player.vy, 7.2);
+        player.grounded = false;
+        player.hitstopTimer = 0.05;
+        events.push({
+          type: 'pistonHit',
+          intensity: 1.0,
+          x: plat.cx,
+          y: plat.cy + 0.6,
+          z: plat.cz,
+        });
+      }
+    }
+
+    // INSIDE: Low Sonic Shockwave Pulse Ring (jump cleanly over it!)
+    if (plat.def.shockwave && plat.shockwaveActive && plat.shockwaveCooldown <= 0) {
+      const relY = player.y - plat.cy;
+      if (relY >= -0.3 && relY <= 0.85) {
+        const dx = player.x - plat.cx;
+        const dz = player.z - plat.cz;
+        const dist = Math.hypot(dx, dz);
+        if (Math.abs(dist - plat.shockwaveRadius) <= 0.62 && dist > 0.3) {
+          plat.shockwaveCooldown = 0.75;
+          player.vx = (dx / dist) * 11.8;
+          player.vz = (dz / dist) * 11.8;
+          player.vy = Math.max(player.vy, 6.4);
+          player.grounded = false;
+          player.hitstopTimer = 0.035;
+          events.push({
+            type: 'shockwaveHit',
+            intensity: 0.95,
+            x: player.x,
+            y: player.y + 0.4,
+            z: player.z,
+          });
+        }
+      }
+    }
   }
 
   // Distance-synced footstep cycle for animation & footsteps audio
@@ -793,8 +1239,12 @@ export function stepPlayerPhysics(
     });
   }
 
-  // Cloud sea fall recovery
-  if (player.y < PHYSICS.FALL_RESET_Y) {
+  // Dynamic fall recovery relative to active checkpoint (fast reset even 400m up on megatower!)
+  const dynamicResetY =
+    player.activeCheckpointIndex > 0
+      ? Math.max(PHYSICS.FALL_RESET_Y, player.activeCheckpointPos.y - 26)
+      : PHYSICS.FALL_RESET_Y;
+  if (player.y < dynamicResetY) {
     resetPlayerToCheckpoint(player, mode, events, true);
   }
 }

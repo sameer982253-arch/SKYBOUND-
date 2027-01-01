@@ -1,4 +1,4 @@
-import type { LocationDef, LocationId, PlatformDef, ZoneDef } from './types';
+import type { LocationDef, LocationId, MaterialId, PlatformDef, ZoneDef } from './types';
 
 export const START_SPAWN = { x: 0, y: 0, z: 4.5 };
 
@@ -410,23 +410,35 @@ function buildAuroraCourse(): PlatformDef[] {
 function tightenCourse(raw: PlatformDef[], targetSummit: number): PlatformDef[] {
   const maxRawY = Math.max(1, ...raw.map((p) => p.y));
   const yScale = targetSummit / maxRawY;
-  const hScale = 0.78;
+  const hScale = 0.82;
 
   const result: PlatformDef[] = raw.map((p, idx) => {
-    if (idx === 0) return { ...p };
+    if (idx === 0) {
+      // Double-spacious start terrace while keeping thickness h untouched
+      return {
+        ...p,
+        w: Math.round(p.w * 1.42 * 100) / 100,
+        d: Math.round(p.d * 1.42 * 100) / 100,
+      };
+    }
     const isNarrow = p.kind === 'beam' || p.kind === 'plank';
+    // Platforms made DOUBLE wide horizontally (NOT thicker — h untouched!)
+    const widen = isNarrow ? 1.85 : 1.75;
+    const baseW = isNarrow ? Math.max(p.w, 2.2) : Math.max(p.w, 3.8);
+    const baseD = isNarrow ? Math.max(p.d, 2.2) : Math.max(p.d, 3.8);
+
     const w =
-      p.kind === 'island' || p.kind === 'checkpoint' || p.kind === 'summit' || p.kind === 'rotating'
-        ? p.w
-        : isNarrow
-          ? Math.max(p.w, 2.3)
-          : Math.max(p.w, 4.1);
+      p.kind === 'summit'
+        ? Math.round(p.w * 1.35 * 100) / 100
+        : p.kind === 'rotating'
+          ? p.w
+          : Math.round(baseW * (p.kind === 'bounce' ? 1.55 : widen) * 100) / 100;
     const d =
-      p.kind === 'island' || p.kind === 'checkpoint' || p.kind === 'summit' || p.kind === 'rotating'
-        ? p.d
-        : isNarrow
-          ? Math.max(p.d, 2.3)
-          : Math.max(p.d, 4.1);
+      p.kind === 'summit'
+        ? Math.round(p.d * 1.35 * 100) / 100
+        : p.kind === 'rotating'
+          ? p.d
+          : Math.round(baseD * (p.kind === 'bounce' ? 1.55 : widen) * 100) / 100;
 
     const next: PlatformDef = {
       ...p,
@@ -435,7 +447,15 @@ function tightenCourse(raw: PlatformDef[], targetSummit: number): PlatformDef[] 
       z: Math.round(p.z * hScale * 100) / 100,
       w,
       d,
+      // h intentionally untouched (wider, NOT thicker!)
     };
+
+    if (p.rotating) {
+      next.rotating = {
+        ...p.rotating,
+        width: Math.round(p.rotating.width * 1.65 * 100) / 100,
+      };
+    }
 
     if (p.moving) {
       next.moving = {
@@ -449,30 +469,26 @@ function tightenCourse(raw: PlatformDef[], targetSummit: number): PlatformDef[] 
     }
 
     if (p.kind === 'bounce' && p.bounceVelocity) {
-      next.bounceVelocity = Math.max(17.8, Math.round((p.bounceVelocity - 1.2) * 10) / 10);
+      next.bounceVelocity = Math.max(18.2, Math.round((p.bounceVelocity - 0.8) * 10) / 10);
     }
 
     return next;
   });
 
-  // Bring the very first jump invitingly close to the opening arch before checking rises/gaps
   if (result.length > 1) {
     result[1].x = 0;
-    result[1].z = -8.4;
+    result[1].z = -9.6;
     result[1].y = 1.2;
   }
 
-  // Pull any consecutive pair slightly closer if still wide & ensure clean rise caps
   for (let i = 1; i < result.length; i++) {
     const prev = result[i - 1];
     const curr = result[i];
     if (curr.kind === 'summit') {
       curr.y = targetSummit;
-      // Ensure clean forward approach step onto summit
-      if (prev.z - curr.z < 5.0 && Math.abs(prev.x - curr.x) < 3.0) {
-        prev.z = Math.round((curr.z + 6.4) * 100) / 100;
+      if (prev.z - curr.z < 6.0 && Math.abs(prev.x - curr.x) < 4.0) {
+        prev.z = Math.round((curr.z + 7.2) * 100) / 100;
       }
-      // Walk backwards from summit so lagging capped steps ramp smoothly to targetSummit
       let j = i - 1;
       while (j >= 1) {
         const nextStep = result[j + 1];
@@ -493,30 +509,1077 @@ function tightenCourse(raw: PlatformDef[], targetSummit: number): PlatformDef[] 
     }
   }
 
-  // Spread any tightly stacked final marble steps in Frost Sanctum cleanly so player never bumps head
   for (let i = 1; i < result.length - 1; i++) {
     const prev = result[i - 1];
     const curr = result[i];
-    if (Math.hypot(curr.x - prev.x, curr.z - prev.z) < 2.2 && curr.y - prev.y > 1.2) {
+    if (Math.hypot(curr.x - prev.x, curr.z - prev.z) < 2.4 && curr.y - prev.y > 1.2) {
       const ang = i * 1.1;
-      curr.x = Math.round((prev.x + Math.sin(ang) * 3.8) * 100) / 100;
-      curr.z = Math.round((prev.z + Math.cos(ang) * 3.8) * 100) / 100;
+      curr.x = Math.round((prev.x + Math.sin(ang) * 4.6) * 100) / 100;
+      curr.z = Math.round((prev.z + Math.cos(ang) * 4.6) * 100) / 100;
     }
   }
 
   return result;
 }
 
-const CITADEL_PLATFORMS = tightenCourse(buildCitadelCourse(), 100);
-const VOLCANIC_PLATFORMS = tightenCourse(buildVolcanicCourse(), 85);
-const AURORA_PLATFORMS = tightenCourse(buildAuroraCourse(), 92);
+/**
+ * Deterministic Megatower Extension: seamlessly appends huge multi-tier spirals
+ * packed with EVERY parkour element (boost pads, wind thermal columns, blink slabs,
+ * spinning sweepers, sky dash rings, moving lifts, crumbling slabs, wide bridges & checkpoints)
+ * while guaranteeing 100% physical reachability on every step.
+ */
+function buildMegatower(
+  baseRaw: PlatformDef[],
+  baseTop: number,
+  targetSummit: number,
+  prefix: string,
+  mats: MaterialId[],
+  extraCheckpoints: number,
+  checkpointNames: string[],
+): PlatformDef[] {
+  // Keep handcrafted opening up to right before summit, then build massive tower tiers!
+  const opening = tightenCourse(baseRaw, baseTop).filter((p) => p.kind !== 'summit');
+  const last = opening[opening.length - 1];
+  const out: PlatformDef[] = [...opening];
+
+  // Add subtle parkour variety directly inside the opening (wide decks get sweepers or walkable ring platforms!)
+  for (let i = 4; i < out.length - 2; i++) {
+    const p = out[i];
+    if (p.kind === 'stone' || p.kind === 'marble') {
+      if (i % 13 === 5 && !p.decor && !p.moving && !p.rotating) {
+        p.sweeper = { speed: i % 2 === 0 ? 1.15 : -1.15, length: Math.min(7.5, p.w * 0.9), height: 0.72, phase: i * 0.7 };
+      } else if (i % 11 === 3 && !p.decor && !p.moving && !p.rotating) {
+        p.decor = 'ring';
+      }
+    }
+  }
+
+  let currX = last.x;
+  let currY = last.y;
+  let currZ = last.z;
+  let angle = Math.atan2(currX, currZ);
+  let cpIndex = out.filter((p) => p.kind === 'checkpoint').length;
+  const totalRiseRemaining = Math.max(40, targetSummit - currY);
+  const cpInterval = totalRiseRemaining / (extraCheckpoints + 1);
+  let nextCpY = currY + cpInterval;
+  let stepIdx = 0;
+
+  // Deterministic pseudo-random helper
+  const seedBase = prefix.charCodeAt(0) * 97 + prefix.length * 31;
+  const det = (n: number) => {
+    const x = Math.sin(seedBase + n * 12.9898) * 43758.5453;
+    return x - Math.floor(x);
+  };
+
+  while (currY < targetSummit - 4.2) {
+    stepIdx += 1;
+    const isCp = currY >= nextCpY && cpIndex < 3 + extraCheckpoints;
+    const mat = mats[stepIdx % mats.length];
+    const radius = 13.5 + Math.sin(stepIdx * 0.25) * 4.5;
+    const angStep = 0.42 + det(stepIdx) * 0.14;
+    angle += angStep;
+
+    const targetX = Math.round(Math.cos(angle) * radius * 100) / 100;
+    const targetZ = Math.round(Math.sin(angle) * radius * 100) / 100;
+    const dx = targetX - currX;
+    const dz = targetZ - currZ;
+    const dist = Math.hypot(dx, dz) || 1;
+
+    // Step distance based cleanly on wide deck footprint + comfortable 1.9m jump gap (NO overlaps!)
+    const maxCenterStep = 10.6;
+    const stepX = dist > maxCenterStep ? Math.round((currX + (dx / dist) * maxCenterStep) * 100) / 100 : targetX;
+    const stepZ = dist > maxCenterStep ? Math.round((currZ + (dz / dist) * maxCenterStep) * 100) / 100 : targetZ;
+    const dirX = (stepX - currX) / (Math.hypot(stepX - currX, stepZ - currZ) || 1);
+    const dirZ = (stepZ - currZ) / (Math.hypot(stepX - currX, stepZ - currZ) || 1);
+
+    const prevPlat = out[out.length - 1];
+    const fromBounce = prevPlat.kind === 'bounce';
+    const fromAssist = false;
+
+    if (isCp) {
+      cpIndex += 1;
+      nextCpY += cpInterval;
+      currY = Math.round(Math.min(targetSummit - 4, currY + (fromBounce ? 3.8 : 1.55)) * 100) / 100;
+      const cpLabel = checkpointNames[(cpIndex - 4) % checkpointNames.length] ?? `Sky Tier ${cpIndex}`;
+      out.push({
+        id: `${prefix}_cp_${cpIndex}`,
+        kind: 'checkpoint',
+        material: mat,
+        x: stepX,
+        y: currY,
+        z: stepZ,
+        w: 11.4,
+        h: 3.6,
+        d: 11.4,
+        checkpointIndex: cpIndex,
+        checkpointLabel: cpLabel,
+        decor: 'flag',
+        viaBounce: fromBounce,
+        viaAssist: fromAssist && !fromBounce,
+      });
+      currX = stepX;
+      currZ = stepZ;
+      continue;
+    }
+
+    const pattern = stepIdx % 14;
+    const rise = fromBounce ? 3.9 : 1.55;
+    currY = Math.round(Math.min(targetSummit - 2.6, currY + rise) * 100) / 100;
+
+    if (pattern === 2) {
+      // Solid spacious stone terrace (replaces forward-launching boost pad!)
+      out.push({
+        id: `${prefix}_terrace_${stepIdx}`,
+        kind: 'stone',
+        material: 'copper',
+        x: stepX,
+        y: currY,
+        z: stepZ,
+        w: 7.4,
+        h: 1.2,
+        d: 7.4,
+        viaBounce: fromBounce,
+      });
+    } else if (pattern === 5) {
+      // Walkable Solid Horizontal Ring Platform (replaces wind updraft + floating hoop!)
+      out.push({
+        id: `${prefix}_ring_plat_${stepIdx}`,
+        kind: 'marble',
+        material: 'marble',
+        x: stepX,
+        y: currY,
+        z: stepZ,
+        w: 7.8,
+        h: 1.2,
+        d: 7.8,
+        decor: 'ring',
+        viaBounce: fromBounce,
+      });
+      currX = stepX;
+      currZ = stepZ;
+      continue;
+    } else if (pattern === 7) {
+      // Bounce pad
+      out.push({
+        id: `${prefix}_bounce_${stepIdx}`,
+        kind: 'bounce',
+        material: 'bounce',
+        x: stepX,
+        y: currY,
+        z: stepZ,
+        w: 5.4,
+        h: 0.65,
+        d: 5.4,
+        bounceVelocity: 19.6,
+        viaBounce: fromBounce,
+      });
+    } else if (pattern === 9) {
+      // Rhythm Blink / Phase platform
+      out.push({
+        id: `${prefix}_blink_${stepIdx}`,
+        kind: 'blink',
+        material: 'marble',
+        x: stepX,
+        y: currY,
+        z: stepZ,
+        w: 6.8,
+        h: 0.85,
+        d: 6.8,
+        blink: { period: 4.0, onRatio: 0.68, phase: (stepIdx * 0.9) % 4.0 },
+        viaBounce: fromBounce,
+      });
+    } else if (pattern === 11) {
+      // Wide deck with Spinning Sweeper Obstacle Bar!
+      out.push({
+        id: `${prefix}_sweep_${stepIdx}`,
+        kind: 'stone',
+        material: mat,
+        x: stepX,
+        y: currY,
+        z: stepZ,
+        w: 9.2,
+        h: 1.6,
+        d: 9.2,
+        sweeper: { speed: stepIdx % 2 === 0 ? 1.25 : -1.25, length: 8.2, height: 0.72, phase: stepIdx * 0.6 },
+        viaBounce: fromBounce,
+      });
+    } else if (pattern === 13) {
+      // Spinning cross-arm turbine platform
+      out.push({
+        id: `${prefix}_rot_${stepIdx}`,
+        kind: 'rotating',
+        material: 'steel',
+        x: stepX,
+        y: currY,
+        z: stepZ,
+        w: 11.4,
+        h: 0.75,
+        d: 11.4,
+        rotating: {
+          speed: stepIdx % 2 === 0 ? 0.42 : -0.42,
+          phase: stepIdx * 0.4,
+          length: 12.2,
+          width: 3.4,
+          height: 0.65,
+          arms: stepIdx % 4 === 1 ? 2 : 4,
+        },
+        viaBounce: fromBounce,
+      });
+    } else if (pattern === 4 || pattern === 10) {
+      // Moving lift/slider platform
+      const axis = pattern === 4 ? 'x' : 'z';
+      out.push({
+        id: `${prefix}_move_${stepIdx}`,
+        kind: 'moving',
+        material: 'steel',
+        x: stepX,
+        y: currY,
+        z: stepZ,
+        w: 6.8,
+        h: 0.85,
+        d: 6.8,
+        moving: { axis, amplitude: 1.9, speed: 1.1, phase: stepIdx * 0.7 },
+        viaBounce: fromBounce,
+      });
+    } else if (pattern === 6) {
+      // Crumbling slab
+      out.push({
+        id: `${prefix}_crumble_${stepIdx}`,
+        kind: 'crumble',
+        material: 'terracotta',
+        x: stepX,
+        y: currY,
+        z: stepZ,
+        w: 6.4,
+        h: 0.9,
+        d: 6.4,
+        viaBounce: fromBounce,
+      });
+    } else if (pattern === 3 || pattern === 8) {
+      // Wide sleek bridge plank oriented cleanly along travel axis
+      const alongX = Math.abs(dirX) >= Math.abs(dirZ);
+      out.push({
+        id: `${prefix}_beam_${stepIdx}`,
+        kind: 'beam',
+        material: 'timber',
+        x: stepX,
+        y: currY,
+        z: stepZ,
+        w: alongX ? 8.8 : 4.2,
+        h: 0.72,
+        d: alongX ? 4.2 : 8.8,
+        viaBounce: fromBounce,
+      });
+    } else {
+      // Spacious landing terrace with occasional decor
+      out.push({
+        id: `${prefix}_deck_${stepIdx}`,
+        kind: stepIdx % 2 === 0 ? 'stone' : 'marble',
+        material: mat,
+        x: stepX,
+        y: currY,
+        z: stepZ,
+        w: 8.2,
+        h: 1.8,
+        d: 8.0,
+        decor: stepIdx % 6 === 0 ? 'ring' : stepIdx % 6 === 1 ? 'lamp' : undefined,
+        viaBounce: fromBounce,
+      });
+    }
+
+    currX = stepX;
+    currZ = stepZ;
+  }
+
+  // Final grand spacious summit deck (guarantee smooth <= 1.5m rises to summit)
+  const sumAngle = angle + 0.35;
+  const sumX = Math.round(Math.cos(sumAngle) * 10.5 * 100) / 100;
+  const sumZ = Math.round(Math.sin(sumAngle) * 10.5 * 100) / 100;
+  while (out[out.length - 1].y < targetSummit - 2.9) {
+    const prev = out[out.length - 1];
+    angle += 0.32;
+    const bridgeX = Math.round((prev.x + (sumX - prev.x) * 0.45) * 100) / 100;
+    const bridgeZ = Math.round((prev.z + (sumZ - prev.z) * 0.45) * 100) / 100;
+    const nextY = Math.round(Math.min(targetSummit - 1.5, prev.y + 1.45) * 100) / 100;
+    out.push({
+      id: `${prefix}_step_${stepIdx++}`,
+      kind: 'marble',
+      material: 'marble',
+      x: bridgeX,
+      y: nextY,
+      z: bridgeZ,
+      w: 8.6,
+      h: 1.5,
+      d: 8.6,
+    });
+  }
+  const prevFinal = out[out.length - 1];
+  const approachY = Math.round(Math.min(targetSummit - 1.4, prevFinal.y + 1.45) * 100) / 100;
+  out.push({
+    id: `${prefix}_approach`,
+    kind: 'marble',
+    material: 'marble',
+    x: Math.round(((prevFinal.x + sumX) * 0.5) * 100) / 100,
+    y: approachY,
+    z: Math.round(((prevFinal.z + sumZ) * 0.5) * 100) / 100,
+    w: 9.0,
+    h: 1.6,
+    d: 9.0,
+  });
+  out.push({
+    id: 'summit_sanctuary',
+    kind: 'summit',
+    material: 'marble',
+    x: sumX,
+    y: targetSummit,
+    z: sumZ,
+    w: 17.5,
+    h: 4.4,
+    d: 17.5,
+    decor: 'astrolabe',
+  });
+
+  return out;
+}
+
+// Scale zone boundaries smoothly to match the new 10x larger vertical megatower heights
+function scaleZones(baseZones: ZoneDef[], oldTop: number, newTop: number): ZoneDef[] {
+  const s = newTop / oldTop;
+  return baseZones.map((z, idx) => ({
+    ...z,
+    minY: idx === 0 ? -50 : Math.round(z.minY * s),
+    maxY: idx === baseZones.length - 1 ? newTop + 100 : Math.round(z.maxY * s),
+  }));
+}
+
+/**
+ * EMBER SPIRE (420m) — COMPLETELY DISTINCT INDUSTRIAL ZIG-ZAG CALDERA FORTRESS
+ * Geometry: Wide East <-> West switchback bridge lanes climbing straight up a molten canyon (NO spiral!).
+ * Exclusive mechanics: Conveyor Belts, Erupting Steam/Lava Geysers, Swinging Iron Forge Pendulums!
+ */
+function buildEmberFortress(targetSummit: number): PlatformDef[] {
+  const out: PlatformDef[] = [];
+  const cpNames = [
+    'Smelter Gate',
+    'Obsidian Rim',
+    'Slag Conveyor',
+    'Hammer Foundry',
+    'Magma Vent',
+    'Ash Gantry',
+    'Cinder Bastion',
+    'Furnace Zenith',
+  ];
+
+  // Opening: wide basalt forge plaza with industrial smokestack gate straight ahead!
+  out.push({
+    id: 'start_island',
+    kind: 'island',
+    material: 'obsidian',
+    x: 0,
+    y: 0,
+    z: 0,
+    w: 19.0,
+    h: 5.5,
+    d: 19.0,
+    decor: 'arch',
+  });
+  // Immediate visual hook straight ahead: clean forged industrial deck (NO pushing conveyor!)
+  out.push({
+    id: 'em_intro_deck',
+    kind: 'stone',
+    material: 'steel',
+    colorTint: 0x6b4a3e,
+    x: 0,
+    y: 1.2,
+    z: -16.8,
+    w: 7.8,
+    h: 1.1,
+    d: 9.8,
+    decor: 'ring',
+  });
+  // Wide iron bridge guarded by a swinging forge pendulum hammer!
+  out.push({
+    id: 'em_intro_pend',
+    kind: 'stone',
+    material: 'obsidian',
+    x: 0,
+    y: 2.6,
+    z: -28.4,
+    w: 10.6,
+    h: 1.6,
+    d: 8.8,
+    pendulum: { speed: 1.65, maxAngle: 0.72, length: 5.4, radius: 1.15, axis: 'x', phase: 0.3, height: 7.2 },
+  });
+  // Solid basalt stepping ring platform beside the approach (NO flying geyser!)
+  out.push({
+    id: 'em_intro_ring',
+    kind: 'stone',
+    material: 'copper',
+    x: 11.4,
+    y: 3.6,
+    z: -28.4,
+    w: 7.2,
+    h: 1.2,
+    d: 7.2,
+    decor: 'ring',
+  });
+
+  // Switchback canyon climbing loop (East -> Step North -> West -> Step North)
+  let currX = 11.4;
+  let currY = 3.6;
+  let currZ = -28.4;
+  let dir = 1; // +1 = heading East (+X), -1 = heading West (-X)
+  let laneCount = 0;
+  let stepIdx = 0;
+  let cpIndex = 0;
+  const totalRise = targetSummit - currY;
+  const cpInterval = totalRise / (cpNames.length + 1);
+  let nextCpY = currY + cpInterval;
+
+  while (currY < targetSummit - 4.0) {
+    stepIdx += 1;
+    const isCp = currY >= nextCpY && cpIndex < cpNames.length;
+    const laneStep = stepIdx % 6;
+
+    // Wide non-overlapping canyon switchback step!
+    let nextX = currX;
+    let nextZ = currZ;
+    let moveDirX = dir;
+
+    if (laneStep === 0) {
+      dir = dir === 1 ? -1 : 1;
+      laneCount += 1;
+      nextZ = currZ + (laneCount % 2 === 1 ? -11.4 : 11.4);
+      moveDirX = 0;
+    } else {
+      nextX = Math.max(-34, Math.min(34, currX + dir * 11.4));
+      if (nextX === currX) {
+        dir = -dir;
+        nextX = currX + dir * 11.4;
+        moveDirX = dir;
+      }
+    }
+
+    const prevPlat = out[out.length - 1];
+    const fromBounce = prevPlat.kind === 'bounce';
+    const fromAssist = false;
+    const rise = fromBounce ? 3.8 : 1.5;
+    currY = Math.round(Math.min(targetSummit - 2.6, currY + rise) * 100) / 100;
+
+    if (isCp) {
+      cpIndex += 1;
+      nextCpY += cpInterval;
+      out.push({
+        id: `em_cp_${cpIndex}`,
+        kind: 'checkpoint',
+        material: cpIndex % 2 === 0 ? 'copper' : 'obsidian',
+        x: Math.round(nextX * 100) / 100,
+        y: currY,
+        z: Math.round(nextZ * 100) / 100,
+        w: 11.8,
+        h: 3.4,
+        d: 10.6,
+        checkpointIndex: cpIndex,
+        checkpointLabel: cpNames[(cpIndex - 1) % cpNames.length],
+        decor: 'flag',
+        viaBounce: fromBounce,
+        viaAssist: fromAssist && !fromBounce,
+      });
+      currX = nextX;
+      currZ = nextZ;
+      continue;
+    }
+
+    const pat = stepIdx % 11;
+    if (pat === 1 || pat === 5) {
+      // Forged Industrial Steel Walkway Deck (NO forward-pushing conveyor!)
+      const isAlongX = Math.abs(moveDirX) > 0.5;
+      out.push({
+        id: `em_steel_${stepIdx}`,
+        kind: 'stone',
+        material: 'steel',
+        colorTint: pat === 1 ? 0x5c433a : 0x4b5563,
+        x: Math.round(nextX * 100) / 100,
+        y: currY,
+        z: Math.round(nextZ * 100) / 100,
+        w: isAlongX ? 8.8 : 6.8,
+        h: 1.15,
+        d: isAlongX ? 6.8 : 8.8,
+        decor: pat === 5 ? 'ring' : undefined,
+        viaBounce: fromBounce,
+      });
+    } else if (pat === 3 || pat === 8) {
+      // Wide Volcanic Bridge guarded by Swinging Iron Forge Pendulum Hammer!
+      out.push({
+        id: `em_pend_${stepIdx}`,
+        kind: 'stone',
+        material: pat === 3 ? 'obsidian' : 'copper',
+        x: Math.round(nextX * 100) / 100,
+        y: currY,
+        z: Math.round(nextZ * 100) / 100,
+        w: 9.2,
+        h: 1.5,
+        d: 8.6,
+        pendulum: {
+          speed: pat === 3 ? 1.75 : 2.05,
+          maxAngle: 0.74,
+          length: 5.5,
+          radius: 1.15,
+          axis: Math.abs(moveDirX) > 0.5 ? 'z' : 'x',
+          phase: stepIdx * 0.85,
+          height: 7.4,
+        },
+        viaBounce: fromBounce,
+      });
+    } else if (pat === 4) {
+      // Solid Basalt Ring Platform (NO erupting flying geyser!)
+      out.push({
+        id: `em_ring_pad_${stepIdx}`,
+        kind: 'stone',
+        material: 'obsidian',
+        x: Math.round(nextX * 100) / 100,
+        y: currY,
+        z: Math.round(nextZ * 100) / 100,
+        w: 7.8,
+        h: 1.4,
+        d: 7.8,
+        decor: 'ring',
+        viaBounce: fromBounce,
+      });
+    } else if (pat === 7) {
+      // Heavy Industrial Shipping Container Gantry
+      out.push({
+        id: `em_cont_${stepIdx}`,
+        kind: 'container',
+        material: 'steel',
+        x: Math.round(nextX * 100) / 100,
+        y: currY,
+        z: Math.round(nextZ * 100) / 100,
+        w: 9.2,
+        h: 2.8,
+        d: 6.2,
+        colorTint: stepIdx % 2 === 0 ? 0xa33a27 : 0x6b3a2e,
+        viaBounce: fromBounce,
+        viaAssist: fromAssist && !fromBounce,
+      });
+    } else if (pat === 9) {
+      // Volcanic Bounce Pad
+      out.push({
+        id: `em_bounce_${stepIdx}`,
+        kind: 'bounce',
+        material: 'bounce',
+        x: Math.round(nextX * 100) / 100,
+        y: currY,
+        z: Math.round(nextZ * 100) / 100,
+        w: 5.6,
+        h: 0.65,
+        d: 5.6,
+        bounceVelocity: 19.6,
+        viaBounce: fromBounce,
+        viaAssist: fromAssist && !fromBounce,
+      });
+    } else if (pat === 10) {
+      // Crumbling Basalt Slab
+      out.push({
+        id: `em_crumble_${stepIdx}`,
+        kind: 'crumble',
+        material: 'terracotta',
+        x: Math.round(nextX * 100) / 100,
+        y: currY,
+        z: Math.round(nextZ * 100) / 100,
+        w: 6.8,
+        h: 0.9,
+        d: 6.8,
+        viaBounce: fromBounce,
+        viaAssist: fromAssist && !fromBounce,
+      });
+    } else {
+      // Rotating Forge Smelter Turbine
+      out.push({
+        id: `em_rot_${stepIdx}`,
+        kind: 'rotating',
+        material: 'copper',
+        x: Math.round(nextX * 100) / 100,
+        y: currY,
+        z: Math.round(nextZ * 100) / 100,
+        w: 11.4,
+        h: 0.75,
+        d: 11.4,
+        rotating: {
+          speed: stepIdx % 2 === 0 ? 0.5 : -0.5,
+          phase: stepIdx * 0.4,
+          length: 12.2,
+          width: 3.4,
+          height: 0.65,
+          arms: stepIdx % 4 === 0 ? 4 : 2,
+        },
+        viaBounce: fromBounce,
+        viaAssist: fromAssist && !fromBounce,
+      });
+    }
+
+    currX = nextX;
+    currZ = nextZ;
+  }
+
+  // Smooth final climb to Caldera Furnace Summit
+  const sumX = 0;
+  const sumZ = -20;
+  while (out[out.length - 1].y < targetSummit - 2.9) {
+    const prev = out[out.length - 1];
+    const nextY = Math.round(Math.min(targetSummit - 1.5, prev.y + 1.45) * 100) / 100;
+    out.push({
+      id: `em_step_${stepIdx++}`,
+      kind: 'stone',
+      material: 'obsidian',
+      x: Math.round((prev.x + (sumX - prev.x) * 0.45) * 100) / 100,
+      y: nextY,
+      z: Math.round((prev.z + (sumZ - prev.z) * 0.45) * 100) / 100,
+      w: 8.8,
+      h: 1.5,
+      d: 8.8,
+    });
+  }
+  const prevFinal = out[out.length - 1];
+  out.push({
+    id: 'em_approach',
+    kind: 'stone',
+    material: 'copper',
+    x: Math.round(((prevFinal.x + sumX) * 0.5) * 100) / 100,
+    y: Math.round(Math.min(targetSummit - 1.4, prevFinal.y + 1.45) * 100) / 100,
+    z: Math.round(((prevFinal.z + sumZ) * 0.5) * 100) / 100,
+    w: 9.0,
+    h: 1.4,
+    d: 9.0,
+  });
+  out.push({
+    id: 'summit_sanctuary',
+    kind: 'summit',
+    material: 'obsidian',
+    x: sumX,
+    y: targetSummit,
+    z: sumZ,
+    w: 17.5,
+    h: 4.4,
+    d: 17.5,
+    decor: 'astrolabe',
+  });
+
+  return out;
+}
+
+/**
+ * FROST SANCTUM (460m) — COMPLETELY DISTINCT SQUARE/DIAMOND POLAR GLACIER SANCTUARY
+ * Geometry: Monumental sharp 90-degree square wing staircases & wide frozen skating plazas (NO spiral, NO canyon zig-zag!).
+ * Exclusive mechanics: Slippery Low-Friction Ice Skating Decks, Dynamic Tilting Seesaw Bridges, Horizontal Blizzard Crosswind Gust Tunnels!
+ */
+function buildFrostSanctum(targetSummit: number): PlatformDef[] {
+  const out: PlatformDef[] = [];
+  const cpNames = [
+    'Rime Gate',
+    'Skating Plaza',
+    'Aurora Wing',
+    'Seesaw Spire',
+    'Blizzard Bridge',
+    'Glacier Crown',
+    'Frost Citadel',
+    'Polar Zenith',
+  ];
+
+  // Opening: wide rich slate-blue & indigo glacier terrace (NOT glaring white!) under Aurora Crescent Arch!
+  out.push({
+    id: 'start_island',
+    kind: 'island',
+    material: 'travertine',
+    colorTint: 0x568cb8,
+    x: 0,
+    y: 0,
+    z: 0,
+    w: 19.0,
+    h: 5.5,
+    d: 19.0,
+    decor: 'arch',
+  });
+  // Immediate visual hook straight ahead: deep teal-blue Ice Skating Runway!
+  out.push({
+    id: 'fr_intro_ice',
+    kind: 'ice',
+    material: 'steel',
+    colorTint: 0x1e6091,
+    x: 0,
+    y: 1.2,
+    z: -16.8,
+    w: 8.6,
+    h: 1.15,
+    d: 10.6,
+  });
+  // Followed directly by a Dynamic Tilting Seesaw Ice Balance Bridge!
+  out.push({
+    id: 'fr_intro_seesaw',
+    kind: 'seesaw',
+    material: 'steel',
+    colorTint: 0x2c4a6b,
+    x: 0,
+    y: 2.6,
+    z: -28.0,
+    w: 11.4,
+    h: 0.72,
+    d: 5.2,
+    seesaw: { axis: 'x', maxTilt: 0.24 },
+  });
+  // Solid Glacier Ring Platform on the east wing (NO blowing gust!)
+  out.push({
+    id: 'fr_intro_ring',
+    kind: 'marble',
+    material: 'travertine',
+    colorTint: 0x4f84ad,
+    x: 11.2,
+    y: 3.8,
+    z: -28.0,
+    w: 7.4,
+    h: 1.25,
+    d: 7.4,
+    decor: 'ring',
+  });
+
+  // Crisp 90-degree square wing perimeter climbing (N -> E -> S -> W around central void!)
+  const corners = [
+    { dx: 1, dz: 0 }, // East
+    { dx: 0, dz: 1 }, // South
+    { dx: -1, dz: 0 }, // West
+    { dx: 0, dz: -1 }, // North
+  ];
+  let currX = 11.2;
+  let currY = 3.8;
+  let currZ = -28.0;
+  let sideIdx = 0;
+  let stepsOnSide = 0;
+  let stepIdx = 0;
+  let cpIndex = 0;
+  const sideLen = 6;
+  const totalRise = targetSummit - currY;
+  const cpInterval = totalRise / (cpNames.length + 1);
+  let nextCpY = currY + cpInterval;
+
+  while (currY < targetSummit - 4.0) {
+    stepIdx += 1;
+    stepsOnSide += 1;
+    if (stepsOnSide > sideLen) {
+      stepsOnSide = 1;
+      sideIdx = (sideIdx + 1) % 4;
+    }
+    const dirVec = corners[sideIdx];
+    const nextX = Math.max(-36, Math.min(36, Math.round((currX + dirVec.dx * 11.4) * 100) / 100));
+    const nextZ = Math.max(-38, Math.min(28, Math.round((currZ + dirVec.dz * 11.4) * 100) / 100));
+    const isCp = currY >= nextCpY && cpIndex < cpNames.length;
+    const prevPlat = out[out.length - 1];
+    const fromBounce = prevPlat.kind === 'bounce';
+    const rise = fromBounce ? 3.8 : 1.5;
+    currY = Math.round(Math.min(targetSummit - 2.6, currY + rise) * 100) / 100;
+
+    if (isCp) {
+      cpIndex += 1;
+      nextCpY += cpInterval;
+      out.push({
+        id: `fr_cp_${cpIndex}`,
+        kind: 'checkpoint',
+        material: cpIndex % 2 === 0 ? 'obsidian' : 'travertine',
+        colorTint: cpIndex % 2 === 0 ? undefined : 0x5388b3,
+        x: nextX,
+        y: currY,
+        z: nextZ,
+        w: 11.6,
+        h: 3.4,
+        d: 11.6,
+        checkpointIndex: cpIndex,
+        checkpointLabel: cpNames[(cpIndex - 1) % cpNames.length],
+        decor: 'flag',
+        viaBounce: fromBounce,
+      });
+      currX = nextX;
+      currZ = nextZ;
+      continue;
+    }
+
+    const pat = stepIdx % 10;
+    const alongX = Math.abs(dirVec.dx) > 0.5;
+    if (pat === 1 || pat === 4 || pat === 7) {
+      // Wide Slippery Glacial Teal-Blue Ice Skating Plaza!
+      out.push({
+        id: `fr_ice_${stepIdx}`,
+        kind: 'ice',
+        material: 'steel',
+        colorTint: 0x1e6091,
+        x: nextX,
+        y: currY,
+        z: nextZ,
+        w: alongX ? 9.0 : 7.8,
+        h: 1.15,
+        d: alongX ? 7.8 : 9.0,
+        viaBounce: fromBounce,
+      });
+    } else if (pat === 2 || pat === 6) {
+      // Dynamic Tilting Polar Seesaw Balance Bridge!
+      out.push({
+        id: `fr_seesaw_${stepIdx}`,
+        kind: 'seesaw',
+        material: 'steel',
+        colorTint: 0x2c4a6b,
+        x: nextX,
+        y: currY,
+        z: nextZ,
+        w: alongX ? 10.6 : 5.4,
+        h: 0.72,
+        d: alongX ? 5.4 : 10.6,
+        seesaw: { axis: alongX ? 'x' : 'z', maxTilt: 0.25 },
+        viaBounce: fromBounce,
+      });
+    } else if (pat === 3) {
+      // Walkable Solid Glacier Ring Platform (NO crosswind gust!)
+      out.push({
+        id: `fr_ring_deck_${stepIdx}`,
+        kind: 'marble',
+        material: 'travertine',
+        colorTint: 0x4c82ab,
+        x: nextX,
+        y: currY,
+        z: nextZ,
+        w: 8.4,
+        h: 1.5,
+        d: 8.4,
+        decor: 'ring',
+        viaBounce: fromBounce,
+      });
+    } else if (pat === 5) {
+      // Blinking dark-slate phase deck
+      out.push({
+        id: `fr_blink_${stepIdx}`,
+        kind: 'blink',
+        material: 'travertine',
+        colorTint: 0x587cc4,
+        x: nextX,
+        y: currY,
+        z: nextZ,
+        w: 7.4,
+        h: 0.85,
+        d: 7.4,
+        blink: { period: 4.2, onRatio: 0.68, phase: (stepIdx * 0.8) % 4.2 },
+        viaBounce: fromBounce,
+      });
+    } else if (pat === 8) {
+      // Glacial Bounce Pad
+      out.push({
+        id: `fr_bounce_${stepIdx}`,
+        kind: 'bounce',
+        material: 'bounce',
+        x: nextX,
+        y: currY,
+        z: nextZ,
+        w: 5.6,
+        h: 0.65,
+        d: 5.6,
+        bounceVelocity: 19.8,
+        viaBounce: fromBounce,
+      });
+    } else if (pat === 9) {
+      // Moving Glacier Lift (slate-indigo stone so edges read sharply!)
+      out.push({
+        id: `fr_move_${stepIdx}`,
+        kind: 'moving',
+        material: 'travertine',
+        colorTint: 0x5a8fb8,
+        x: nextX,
+        y: currY,
+        z: nextZ,
+        w: 7.2,
+        h: 0.85,
+        d: 7.2,
+        moving: { axis: alongX ? 'z' : 'x', amplitude: 1.85, speed: 1.15, phase: stepIdx * 0.6 },
+        viaBounce: fromBounce,
+      });
+    } else {
+      // Grand Obsidian & Twilight Slate Polar Terrace
+      out.push({
+        id: `fr_terrace_${stepIdx}`,
+        kind: 'marble',
+        material: stepIdx % 2 === 0 ? 'obsidian' : 'travertine',
+        colorTint: stepIdx % 2 === 0 ? undefined : 0x5286b0,
+        x: nextX,
+        y: currY,
+        z: nextZ,
+        w: 8.6,
+        h: 1.8,
+        d: 8.6,
+        decor: 'lamp',
+        viaBounce: fromBounce,
+      });
+    }
+
+    currX = nextX;
+    currZ = nextZ;
+  }
+
+  // Smooth final climb to Polar Sanctuary Summit
+  const sumX = 0;
+  const sumZ = -4;
+  while (out[out.length - 1].y < targetSummit - 2.9) {
+    const prev = out[out.length - 1];
+    const nextY = Math.round(Math.min(targetSummit - 1.5, prev.y + 1.45) * 100) / 100;
+    out.push({
+      id: `fr_step_${stepIdx++}`,
+      kind: 'ice',
+      material: 'steel',
+      colorTint: 0x1e6091,
+      x: Math.round((prev.x + (sumX - prev.x) * 0.45) * 100) / 100,
+      y: nextY,
+      z: Math.round((prev.z + (sumZ - prev.z) * 0.45) * 100) / 100,
+      w: 8.6,
+      h: 1.4,
+      d: 8.6,
+    });
+  }
+  const prevFinal = out[out.length - 1];
+  out.push({
+    id: 'fr_approach',
+    kind: 'ice',
+    material: 'steel',
+    colorTint: 0x1e6091,
+    x: Math.round(((prevFinal.x + sumX) * 0.5) * 100) / 100,
+    y: Math.round(Math.min(targetSummit - 1.4, prevFinal.y + 1.45) * 100) / 100,
+    z: Math.round(((prevFinal.z + sumZ) * 0.5) * 100) / 100,
+    w: 9.0,
+    h: 1.4,
+    d: 9.0,
+  });
+  out.push({
+    id: 'summit_sanctuary',
+    kind: 'summit',
+    material: 'travertine',
+    colorTint: 0x4f84ad,
+    x: sumX,
+    y: targetSummit,
+    z: sumZ,
+    w: 17.5,
+    h: 4.4,
+    d: 17.5,
+    decor: 'astrolabe',
+  });
+
+  return out;
+}
+
+/**
+ * Mathematical non-overlap spacing pass:
+ * Separates consecutive wide platforms so NO two platforms ever clip inside each other,
+ * while preserving comfortable jump gaps (1.3m - 2.6m) from edge to edge all the way to the summit.
+ */
+function separateOverlappingPlatforms(platforms: PlatformDef[]): PlatformDef[] {
+  const halfFootprint = (p: PlatformDef): { hx: number; hz: number } => {
+    if (p.rotating) {
+      const r = p.rotating.length * 0.52;
+      return { hx: r, hz: r };
+    }
+    const c = Math.abs(Math.cos(p.rotY ?? 0));
+    const s = Math.abs(Math.sin(p.rotY ?? 0));
+    return {
+      hx: (p.w * c + p.d * s) * 0.5,
+      hz: (p.w * s + p.d * c) * 0.5,
+    };
+  };
+
+  const overlapsAnyEarlier = (idx: number, x: number, y: number, z: number, hc: { hx: number; hz: number }, pad: number): boolean => {
+    for (let j = Math.max(0, idx - 18); j < idx - 1; j++) {
+      const o = platforms[j];
+      if (Math.abs(y - o.y) > 2.55) continue;
+      const ho = halfFootprint(o);
+      const ox = (ho.hx + hc.hx + pad) - Math.abs(x - o.x);
+      const oz = (ho.hz + hc.hz + pad) - Math.abs(z - o.z);
+      if (ox > 0 && oz > 0) return true;
+    }
+    return false;
+  };
+
+  const angleOffsets = [
+    0, 0.25, -0.25, 0.5, -0.5, 0.78, -0.78, 1.05, -1.05, 1.35, -1.35, 1.65, -1.65, 2.0, -2.0, 2.4, -2.4, Math.PI,
+  ];
+
+  for (let i = 1; i < platforms.length; i++) {
+    const prev = platforms[i - 1];
+    const curr = platforms[i];
+    const hp = halfFootprint(prev);
+    const hc = halfFootprint(curr);
+
+    const rawDx = curr.x - prev.x;
+    const rawDz = curr.z - prev.z;
+    const rawLen = Math.hypot(rawDx, rawDz);
+    const baseAng = rawLen < 0.01 ? (i === 1 ? -Math.PI * 0.5 : i * 0.65) : Math.atan2(rawDz, rawDx);
+    const hasRot = !!(prev.rotY || curr.rotY);
+    const hasTurbine = !!(prev.rotating || curr.rotating);
+    const desiredGap = curr.kind === 'summit' ? 1.55 : hasRot ? 0.65 : hasTurbine ? 0.8 : 1.35;
+    const maxGap = hasRot ? 1.05 : hasTurbine ? 1.25 : curr.viaBounce ? 2.25 : 1.95;
+
+    let placed = false;
+    for (const off of angleOffsets) {
+      const ang = baseAng + off;
+      const dx = Math.cos(ang);
+      const dz = Math.sin(ang);
+      const sumHx = hp.hx + hc.hx;
+      const sumHz = hp.hz + hc.hz;
+      const tx = Math.abs(dx) > 0.001 ? sumHx / Math.abs(dx) : Infinity;
+      const tz = Math.abs(dz) > 0.001 ? sumHz / Math.abs(dz) : Infinity;
+      const minTouchDist = Math.min(tx, tz);
+      const dist = off === 0
+        ? Math.min(minTouchDist + maxGap, Math.max(minTouchDist + desiredGap, rawLen))
+        : minTouchDist + desiredGap;
+      const candX = Math.round((prev.x + dx * dist) * 100) / 100;
+      const candZ = Math.round((prev.z + dz * dist) * 100) / 100;
+      if (!overlapsAnyEarlier(i, candX, curr.y, candZ, hc, 0.25)) {
+        curr.x = candX;
+        curr.z = candZ;
+        placed = true;
+        break;
+      }
+    }
+
+    if (!placed) {
+      // Fallback: place directly at baseAng at clean non-overlapping distance from prev
+      const dx = Math.cos(baseAng);
+      const dz = Math.sin(baseAng);
+      const sumHx = hp.hx + hc.hx;
+      const sumHz = hp.hz + hc.hz;
+      const tx = Math.abs(dx) > 0.001 ? sumHx / Math.abs(dx) : Infinity;
+      const tz = Math.abs(dz) > 0.001 ? sumHz / Math.abs(dz) : Infinity;
+      const dist = Math.min(tx, tz) + desiredGap;
+      curr.x = Math.round((prev.x + dx * dist) * 100) / 100;
+      curr.z = Math.round((prev.z + dz * dist) * 100) / 100;
+    }
+  }
+
+  return platforms;
+}
+
+const CITADEL_PLATFORMS = separateOverlappingPlatforms(
+  buildMegatower(
+    buildCitadelCourse(),
+    100,
+    600,
+    'ct',
+    ['travertine', 'marble', 'terracotta', 'copper'],
+    6,
+    ['Sunlit Aqueduct', 'Windmill Bastion', 'Cloud Sanctum', 'Golden Terrace', 'Aether Spire', 'Crown Citadel'],
+  ),
+);
+
+const VOLCANIC_PLATFORMS = separateOverlappingPlatforms(buildEmberFortress(520));
+
+const AURORA_PLATFORMS = separateOverlappingPlatforms(buildFrostSanctum(560));
 
 export const LOCATIONS: LocationDef[] = [
   {
     id: 'sunlit_citadel',
     name: 'Sunlit Citadel',
-    tagline: 'Travertine ruins & cloud seas',
-    summitAltitude: 100,
+    tagline: '600m Spiral Ruins · Ring Decks, Sweepers & Moving Lifts',
+    summitAltitude: 600,
     shaderMode: 'clouds',
     defaultRoom: 'CITADEL',
     accentHex: '#e8bf68',
@@ -524,14 +1587,14 @@ export const LOCATIONS: LocationDef[] = [
     seaDeepColor: 0x99bddb,
     seaEmissiveColor: 0xd9e8f5,
     wispColor: 0xffffff,
-    zones: ZONES,
+    zones: scaleZones(ZONES, 100, 600),
     platforms: CITADEL_PLATFORMS,
   },
   {
     id: 'volcanic_forge',
     name: 'Ember Spire',
-    tagline: 'Basalt forge & magma skies',
-    summitAltitude: 85,
+    tagline: '520m Forge Canyon · Pendulums, Containers & Ring Decks',
+    summitAltitude: 520,
     shaderMode: 'ember',
     defaultRoom: 'EMBER',
     accentHex: '#f0834a',
@@ -539,22 +1602,22 @@ export const LOCATIONS: LocationDef[] = [
     seaDeepColor: 0x45140c,
     seaEmissiveColor: 0xd94e1f,
     wispColor: 0xffb36b,
-    zones: VOLCANIC_ZONES,
+    zones: scaleZones(VOLCANIC_ZONES, 85, 520),
     platforms: VOLCANIC_PLATFORMS,
   },
   {
     id: 'aurora_glacier',
     name: 'Frost Sanctum',
-    tagline: 'Polar marble & aurora curtains',
-    summitAltitude: 92,
+    tagline: '560m Twilight Glacier · Ice Decks, Seesaws & Ring Decks',
+    summitAltitude: 560,
     shaderMode: 'aurora',
     defaultRoom: 'FROST',
     accentHex: '#5eead4',
-    seaTopColor: 0x8be9df,
-    seaDeepColor: 0x163858,
-    seaEmissiveColor: 0x268ca8,
-    wispColor: 0xbfffea,
-    zones: AURORA_ZONES,
+    seaTopColor: 0x38a3a5,
+    seaDeepColor: 0x0f2740,
+    seaEmissiveColor: 0x1c658c,
+    wispColor: 0x9ae6e2,
+    zones: scaleZones(AURORA_ZONES, 92, 560),
     platforms: AURORA_PLATFORMS,
   },
 ];

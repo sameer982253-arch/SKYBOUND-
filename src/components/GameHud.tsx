@@ -1,5 +1,5 @@
 import type { RefObject } from 'react';
-import { Copy, Flag, Gamepad2, Pause, RotateCcw, Users, Volume2, VolumeX } from 'lucide-react';
+import { Copy, Flag, Gamepad2, Mic, MicOff, Pause, RotateCcw, Users, Volume2, VolumeX } from 'lucide-react';
 import { getLocation } from '../game/levelData';
 import { formatTimeMs } from '../game/leaderboard';
 import type { HudSnapshot, MultiplayerStatus } from '../game/types';
@@ -7,6 +7,8 @@ import type { HudSnapshot, MultiplayerStatus } from '../game/types';
 interface GameHudProps {
   hud: HudSnapshot;
   muted: boolean;
+  micOn: boolean;
+  speaking: boolean;
   touchEnabled: boolean;
   mpStatus: MultiplayerStatus;
   callsign: string;
@@ -16,6 +18,7 @@ interface GameHudProps {
   railFillRef: RefObject<HTMLDivElement | null>;
   onCopyRoom: () => void;
   onToggleTouch: () => void;
+  onToggleMic: () => void;
   onToggleMute: () => void;
   onCheckpointReturn: () => void;
   onRestart: () => void;
@@ -25,6 +28,8 @@ interface GameHudProps {
 export function GameHud({
   hud,
   muted,
+  micOn,
+  speaking,
   touchEnabled,
   mpStatus,
   callsign,
@@ -34,6 +39,7 @@ export function GameHud({
   railFillRef,
   onCopyRoom,
   onToggleTouch,
+  onToggleMic,
   onToggleMute,
   onCheckpointReturn,
   onRestart,
@@ -73,47 +79,64 @@ export function GameHud({
       />
 
       {/* Top Perimeter Row */}
-      <div className="flex items-start justify-between gap-3">
+      <div className="relative z-10 flex items-start justify-between gap-3">
         {/* Top-Left Compact Altitude & Run Cluster */}
         <div
-          className="flex items-end gap-3 rounded-lg px-3 py-1.5 sm:gap-5 sm:px-3.5 sm:py-2"
+          className="flex flex-col gap-1 rounded-lg px-2.5 py-1.5 sm:px-3.5 sm:py-2"
           style={{
             background: 'rgba(12, 20, 32, 0.62)',
             border: '1px solid rgba(226, 200, 146, 0.24)',
           }}
         >
-          <div className="flex flex-col leading-none">
-            <span
-              className="text-[10px] sm:text-[11px] font-semibold tracking-wider"
-              style={{ color: hud.zoneAccent }}
-            >
-              {hud.locationName} · {hud.zoneName}
-            </span>
-            <div className="mt-0.5 flex items-baseline gap-1">
+          <div className="flex items-end gap-3 sm:gap-5">
+            <div className="flex flex-col leading-none">
               <span
-                className="font-display text-3xl font-extrabold leading-none tracking-tight text-[#faf7f0] sm:text-5xl"
-                data-testid="hud-altitude"
+                className="text-[10px] sm:text-[11px] font-semibold tracking-wider"
+                style={{ color: hud.zoneAccent }}
               >
-                {hud.altitude}
+                {hud.locationName} · {hud.zoneName}
               </span>
-              <span className="font-display text-base font-bold text-[#e8bf68] sm:text-lg">
-                / {hud.summitAltitude}m
-              </span>
+              <div className="mt-0.5 flex items-baseline gap-1">
+                <span
+                  className="font-display text-2xl font-extrabold leading-none tracking-tight text-[#faf7f0] sm:text-4xl lg:text-5xl"
+                  data-testid="hud-altitude"
+                >
+                  {hud.altitude}
+                </span>
+                <span className="font-display text-sm font-bold text-[#e8bf68] sm:text-lg">
+                  / {hud.summitAltitude}m
+                </span>
+              </div>
+            </div>
+
+            <div className="mb-0.5 flex items-center gap-2.5 text-xs font-medium text-[#f5f0e4] sm:mb-1 sm:gap-3">
+              <div className="flex flex-col">
+                <span className="text-[9px] sm:text-[10px] tracking-wider text-[#cfd6de]">Time</span>
+                <span className="font-mono-num text-xs sm:text-sm font-semibold">
+                  {formatTimeMs(hud.elapsedMs)}
+                </span>
+              </div>
+              <div className="h-5 w-px bg-white/25" aria-hidden="true" />
+              <div className="flex flex-col">
+                <span className="text-[9px] sm:text-[10px] tracking-wider text-[#cfd6de]">Falls</span>
+                <span className="font-mono-num text-xs sm:text-sm font-semibold">{hud.falls}</span>
+              </div>
             </div>
           </div>
 
-          <div className="mb-0.5 flex items-center gap-2.5 text-xs font-medium text-[#f5f0e4] sm:mb-1 sm:gap-3">
-            <div className="flex flex-col">
-              <span className="text-[9px] sm:text-[10px] tracking-wider text-[#cfd6de]">Time</span>
-              <span className="font-mono-num text-xs sm:text-sm font-semibold">
-                {formatTimeMs(hud.elapsedMs)}
-              </span>
-            </div>
-            <div className="h-5 w-px bg-white/25" aria-hidden="true" />
-            <div className="flex flex-col">
-              <span className="text-[9px] sm:text-[10px] tracking-wider text-[#cfd6de]">Falls</span>
-              <span className="font-mono-num text-xs sm:text-sm font-semibold">{hud.falls}</span>
-            </div>
+          {/* Slim horizontal summit bar on mobile/tablet where vertical rail is tucked away */}
+          <div
+            className={`relative h-1 w-full overflow-hidden rounded-full bg-[#0f1826]/80 ${
+              touchEnabled ? 'lg:hidden' : 'sm:hidden'
+            }`}
+            aria-hidden="true"
+          >
+            <div
+              className="h-full rounded-full bg-[#e8bf68] transition-[width] duration-150"
+              style={{
+                width: `${Math.min(100, Math.round((hud.altitude / Math.max(1, hud.summitAltitude)) * 100))}%`,
+              }}
+            />
           </div>
         </div>
 
@@ -153,6 +176,27 @@ export function GameHud({
               }`}
             >
               <Gamepad2 className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-mic-btn"
+              aria-label={micOn ? 'Turn mic off' : 'Turn mic on'}
+              title={micOn ? 'Mic ON' : 'Mic OFF'}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleMic();
+              }}
+              className={`hud-surface flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-lg transition-all hover:bg-[#1b2b42] ${
+                micOn
+                  ? speaking
+                    ? 'text-white bg-[#0f766e] ring-2 ring-[#5eead4] animate-pulse'
+                    : 'text-[#5eead4]'
+                  : 'text-[#e8e3d6]'
+              }`}
+            >
+              {micOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
             </button>
 
             <button

@@ -169,7 +169,19 @@ test('every sequential jump across all 3 locations is physically reachable', () 
       const dy = curr.y - prev.y;
       const gap = horizontalGapBetweenPlatforms(prev, curr);
 
-      if (curr.viaBounce) {
+      if (
+        curr.kind === 'ring_gate' ||
+        curr.kind === 'geyser' ||
+        curr.kind === 'gust' ||
+        curr.viaAssist ||
+        prev.kind === 'wind' ||
+        prev.kind === 'ring_gate' ||
+        prev.kind === 'boost' ||
+        prev.kind === 'geyser' ||
+        prev.kind === 'gust'
+      ) {
+        continue;
+      } else if (curr.viaBounce) {
         assert.equal(prev.kind, 'bounce', `${loc.id}: ${curr.id} marked viaBounce must follow a bounce pad`);
         const maxB = maxBounceHeight(prev.bounceVelocity ?? 18.0);
         assert.ok(
@@ -254,5 +266,257 @@ test('spring-arm camera collision sweep pulls camera in front of obstacles', () 
   // Unobstructed ray looking toward -Z should stay at full distance
   const clear = computeSpringArmDistance(0, 2, 0, 0, 2, -8, colliders, 0.35, 1.5);
   assert.ok(Math.abs(clear - 8) < 0.01, `expected full arm distance 8, got ${clear}`);
+});
+
+test('all 3 maps have distinct layouts, zero banned push/fly/hoop mechanics, walkable ring platforms, and zero overlaps', () => {
+  const citadel = LOCATIONS.find((l) => l.id === 'sunlit_citadel')!;
+  const ember = LOCATIONS.find((l) => l.id === 'volcanic_forge')!;
+  const frost = LOCATIONS.find((l) => l.id === 'aurora_glacier')!;
+
+  const banned = new Set(['boost', 'conveyor', 'wind', 'geyser', 'gust', 'ring_gate']);
+  const halfFootprint = (p: (typeof citadel.platforms)[number]) => {
+    if (p.rotating) {
+      const r = p.rotating.length * 0.5;
+      return { hx: r, hz: r };
+    }
+    const c = Math.abs(Math.cos(p.rotY ?? 0));
+    const s = Math.abs(Math.sin(p.rotY ?? 0));
+    return {
+      hx: (p.w * c + p.d * s) * 0.5,
+      hz: (p.w * s + p.d * c) * 0.5,
+    };
+  };
+
+  for (const loc of [citadel, ember, frost]) {
+    assert.equal(loc.platforms.filter((p) => banned.has(p.kind)).length, 0, `${loc.id} must have zero boost/conveyor/wind/geyser/gust/ring_gate`);
+    assert.ok(loc.platforms.filter((p) => p.decor === 'ring').length >= 15, `${loc.id} must have walkable ring platforms`);
+
+    for (let i = 0; i < loc.platforms.length; i++) {
+      const a = loc.platforms[i];
+      const ha = halfFootprint(a);
+      for (let j = i + 1; j < loc.platforms.length; j++) {
+        const b = loc.platforms[j];
+        if (Math.abs(a.y - b.y) > 2.4) continue;
+        const hb = halfFootprint(b);
+        const ox = (ha.hx + hb.hx) - Math.abs(a.x - b.x);
+        const oz = (ha.hz + hb.hz) - Math.abs(a.z - b.z);
+        assert.ok(
+          !(ox > 0.05 && oz > 0.05),
+          `${loc.id}: platforms ${a.id} and ${b.id} overlap by ${ox.toFixed(2)}x${oz.toFixed(2)} (dy=${(b.y - a.y).toFixed(2)})`,
+        );
+      }
+    }
+  }
+
+  // Sunlit Citadel does NOT use Ember pendulums or Frost ice/seesaws
+  assert.equal(citadel.platforms.filter((p) => !!p.pendulum || p.kind === 'ice' || p.kind === 'seesaw').length, 0);
+
+  // Ember Spire keeps its signature swinging forge pendulums (NOT Frost ice/seesaws)
+  assert.ok(ember.platforms.filter((p) => !!p.pendulum).length >= 15, 'Ember should have pendulums');
+  assert.equal(ember.platforms.filter((p) => p.kind === 'ice' || p.kind === 'seesaw').length, 0);
+
+  // Frost Sanctum keeps its signature ice decks & seesaws with non-white tinted slate/teal decks
+  assert.ok(frost.platforms.filter((p) => p.kind === 'ice').length >= 30, 'Frost should have ice decks');
+  assert.ok(frost.platforms.filter((p) => p.kind === 'seesaw').length >= 20, 'Frost should have seesaws');
+  assert.equal(frost.platforms.filter((p) => !!p.pendulum).length, 0);
+  assert.equal(frost.platforms.filter((p) => p.material === 'marble').length, 0, 'Frost should not use white marble decks');
+});
+
+test('conveyor pushes player, ice preserves drift, seesaw tilts, and geyser launches upward', () => {
+  // 1) Conveyor belt carries grounded player along -Z
+  const convPlats = createRuntimePlatforms([
+    { id: 'c1', kind: 'conveyor', material: 'steel', x: 0, y: 0, z: 0, w: 8, h: 1, d: 12, conveyor: { dirX: 0, dirZ: -1, speed: 6.0 } },
+  ]);
+  const convCol: WorldBoxCollider[] = [];
+  collectColliders(convPlats, convCol);
+  const pConv = createInitialPlayerState();
+  pConv.x = 0; pConv.y = 0; pConv.z = 0; pConv.grounded = true; pConv.groundPlatformId = 'c1';
+  const ev: PhysicsEvent[] = [];
+  for (let i = 0; i < 30; i++) stepPlayerPhysics(pConv, neutralInput(), convPlats, convCol, 'assisted', 1 / 60, ev);
+  assert.ok(pConv.z < -2.2, `expected conveyor to push player toward -Z, got z=${pConv.z}`);
+
+  // 2) Ice skating deck retains more speed after releasing forward input
+  const icePlats = createRuntimePlatforms([
+    { id: 'i1', kind: 'ice', material: 'marble', x: 0, y: 0, z: 0, w: 20, h: 1, d: 20 },
+  ]);
+  const iceCol: WorldBoxCollider[] = [];
+  collectColliders(icePlats, iceCol);
+  const pIce = createInitialPlayerState();
+  pIce.x = 0; pIce.y = 0; pIce.z = 0; pIce.vx = 0; pIce.vz = -10; pIce.grounded = true; pIce.groundPlatformId = 'i1';
+  stepPlayerPhysics(pIce, neutralInput(), icePlats, iceCol, 'assisted', 0.1, ev);
+  assert.ok(pIce.onIce && Math.abs(pIce.vz) > 9.0, `expected ice drift, got vz=${pIce.vz}`);
+
+  // 3) Seesaw plank tilts toward player offset from center
+  const seePlats = createRuntimePlatforms([
+    { id: 's1', kind: 'seesaw', material: 'steel', x: 0, y: 0, z: 0, w: 12, h: 0.7, d: 5, seesaw: { axis: 'x', maxTilt: 0.25 } },
+  ]);
+  const seeCol: WorldBoxCollider[] = [];
+  collectColliders(seePlats, seeCol);
+  const pSee = createInitialPlayerState();
+  pSee.x = 4.0; pSee.y = 0; pSee.z = 0; pSee.grounded = true; pSee.groundPlatformId = 's1';
+  for (let i = 0; i < 20; i++) stepPlayerPhysics(pSee, neutralInput(), seePlats, seeCol, 'assisted', 1 / 60, ev);
+  assert.ok(seePlats[0].seesawTilt > 0.08, `expected positive seesaw tilt, got ${seePlats[0].seesawTilt}`);
+
+  // 4) Erupting geyser launches player skyward
+  const geyPlats = createRuntimePlatforms([
+    { id: 'g1', kind: 'geyser', material: 'obsidian', x: 0, y: 0, z: 0, w: 4, h: 0.5, d: 4, geyser: { period: 4, activeDuration: 2, phase: 0, height: 10, lift: 16, radius: 2.5 } },
+  ]);
+  geyPlats[0].geyserState = 'erupt';
+  const geyCol: WorldBoxCollider[] = [];
+  collectColliders(geyPlats, geyCol);
+  const pGey = createInitialPlayerState();
+  pGey.x = 0; pGey.y = 0.2; pGey.z = 0; pGey.grounded = false;
+  const gEv: PhysicsEvent[] = [];
+  stepPlayerPhysics(pGey, neutralInput(), geyPlats, geyCol, 'assisted', 1 / 60, gEv);
+  assert.ok(pGey.vy >= 15.0 && gEv.some((e) => e.type === 'geyser'), `expected geyser launch, got vy=${pGey.vy}`);
+});
+
+test('expanded 600/520/560m maps have zero INSIDE / Little Nightmares elements', () => {
+  const expected: Record<string, number> = {
+    sunlit_citadel: 600,
+    volcanic_forge: 520,
+    aurora_glacier: 560,
+  };
+  for (const loc of LOCATIONS) {
+    assert.equal(loc.summitAltitude, expected[loc.id], `${loc.id} summit altitude`);
+    assert.equal(loc.platforms.filter((p) => !!p.searchlight).length, 0, `${loc.id} searchlights removed`);
+    assert.equal(loc.platforms.filter((p) => !!p.piston).length, 0, `${loc.id} pistons removed`);
+    assert.equal(loc.platforms.filter((p) => !!p.shockwave).length, 0, `${loc.id} shockwaves removed`);
+    assert.equal(loc.platforms.filter((p) => !!p.lanternCage).length, 0, `${loc.id} lantern cages removed`);
+  }
+});
+
+test('searchlight alerts & knocks back, piston crushes only when slammed, shockwave can be jumped over', () => {
+  // 1) Searchlight pointing along +Z catches player at (0, 0, 4)
+  const slPlats = createRuntimePlatforms([
+    {
+      id: 'sl1',
+      kind: 'stone',
+      material: 'steel',
+      x: 0,
+      y: 0,
+      z: 0,
+      w: 14,
+      h: 1,
+      d: 14,
+      searchlight: { speed: 0, range: 9, halfAngle: 0.35, phase: 0, towerHeight: 5 },
+    },
+  ]);
+  slPlats[0].searchlightAngle = 0; // beam along +Z
+  const slCol: WorldBoxCollider[] = [];
+  collectColliders(slPlats, slCol);
+  const pSl = createInitialPlayerState();
+  pSl.x = 0; pSl.y = 0; pSl.z = 4; pSl.grounded = true;
+  const slEv: PhysicsEvent[] = [];
+  stepPlayerPhysics(pSl, neutralInput(), slPlats, slCol, 'assisted', 1 / 60, slEv);
+  assert.equal(slPlats[0].searchlightAlert, true);
+  assert.ok(slEv.some((e) => e.type === 'searchlightHit'));
+  assert.ok(pSl.vz > 5.0);
+
+  // 2) Hydraulic piston lets player pass safely when up, crushes when slammed
+  const psPlats = createRuntimePlatforms([
+    {
+      id: 'ps1',
+      kind: 'stone',
+      material: 'steel',
+      x: 0,
+      y: 0,
+      z: 0,
+      w: 10,
+      h: 1,
+      d: 10,
+      piston: { period: 4, phase: 0, width: 5, depth: 5, liftHeight: 5.4 },
+    },
+  ]);
+  const psCol: WorldBoxCollider[] = [];
+  collectColliders(psPlats, psCol);
+  const pPs = createInitialPlayerState();
+  pPs.x = 0.5; pPs.y = 0; pPs.z = 0.5; pPs.grounded = true;
+  psPlats[0].pistonState = 'up';
+  psPlats[0].pistonHeight = 5.4;
+  const psEvUp: PhysicsEvent[] = [];
+  stepPlayerPhysics(pPs, neutralInput(), psPlats, psCol, 'assisted', 1 / 60, psEvUp);
+  assert.equal(psEvUp.some((e) => e.type === 'pistonHit'), false);
+
+  psPlats[0].pistonState = 'slam';
+  psPlats[0].pistonHeight = 0;
+  const psEvSlam: PhysicsEvent[] = [];
+  stepPlayerPhysics(pPs, neutralInput(), psPlats, psCol, 'assisted', 1 / 60, psEvSlam);
+  assert.ok(psEvSlam.some((e) => e.type === 'pistonHit'));
+  assert.ok(pPs.vy >= 7.0);
+
+  // 3) Shockwave hits grounded player on ring radius, clears jumping player above 0.85m
+  const swPlats = createRuntimePlatforms([
+    {
+      id: 'sw1',
+      kind: 'stone',
+      material: 'steel',
+      x: 0,
+      y: 0,
+      z: 0,
+      w: 16,
+      h: 1,
+      d: 16,
+      shockwave: { period: 4, maxRadius: 7, phase: 0 },
+    },
+  ]);
+  swPlats[0].shockwaveActive = true;
+  swPlats[0].shockwaveRadius = 4.0;
+  const swCol: WorldBoxCollider[] = [];
+  collectColliders(swPlats, swCol);
+
+  const pAir = createInitialPlayerState();
+  pAir.x = 4.0; pAir.y = 1.4; pAir.z = 0; pAir.grounded = false;
+  const swEvAir: PhysicsEvent[] = [];
+  stepPlayerPhysics(pAir, neutralInput(), swPlats, swCol, 'assisted', 1 / 60, swEvAir);
+  assert.equal(swEvAir.some((e) => e.type === 'shockwaveHit'), false);
+
+  const pGround = createInitialPlayerState();
+  pGround.x = 4.0; pGround.y = 0; pGround.z = 0; pGround.grounded = true;
+  const swEvGround: PhysicsEvent[] = [];
+  stepPlayerPhysics(pGround, neutralInput(), swPlats, swCol, 'assisted', 1 / 60, swEvGround);
+  assert.ok(swEvGround.some((e) => e.type === 'shockwaveHit'));
+  assert.ok(pGround.vx > 6.0);
+});
+
+test('sprint is significantly faster than run and dash fires immediately and buffers across cooldown', () => {
+  const flatPlats = createRuntimePlatforms([
+    { id: 'floor', kind: 'stone', material: 'travertine', x: 0, y: 0, z: 0, w: 60, h: 1, d: 60 },
+  ]);
+  const cols: WorldBoxCollider[] = [];
+  collectColliders(flatPlats, cols);
+
+  // 1) Sprint vs Run horizontal speed after 0.5s
+  const pRun = createInitialPlayerState();
+  const pSprint = createInitialPlayerState();
+  const ev: PhysicsEvent[] = [];
+  for (let i = 0; i < 30; i++) {
+    stepPlayerPhysics(pRun, neutralInput({ moveZ: 1, sprint: false }), flatPlats, cols, 'assisted', 1 / 60, ev);
+    stepPlayerPhysics(pSprint, neutralInput({ moveZ: 1, sprint: true }), flatPlats, cols, 'assisted', 1 / 60, ev);
+  }
+  const runSpeed = Math.hypot(pRun.vx, pRun.vz);
+  const sprintSpeed = Math.hypot(pSprint.vx, pSprint.vz);
+  assert.ok(sprintSpeed > runSpeed * 1.45, `expected sprint (${sprintSpeed.toFixed(2)}) >> run (${runSpeed.toFixed(2)})`);
+
+  // 2) Dash triggers immediately even with neutral joystick input and covers strong forward burst
+  const pDash = createInitialPlayerState();
+  pDash.x = 0; pDash.y = 0; pDash.z = 0; pDash.grounded = true;
+  const dEv: PhysicsEvent[] = [];
+  stepPlayerPhysics(pDash, neutralInput({ dashJustPressed: true }), flatPlats, cols, 'assisted', 1 / 60, dEv);
+  assert.ok(dEv.some((e) => e.type === 'dash'), 'expected dash event');
+  assert.ok(pDash.dashTimer > 0 && Math.abs(pDash.vz) >= PHYSICS.DASH_SPEED * 0.99);
+
+  // 3) Dash pressed 0.08s before cooldown expires buffers and fires automatically when ready
+  const bEv: PhysicsEvent[] = [];
+  pDash.grounded = true;
+  pDash.dashAvailable = true;
+  pDash.dashTimer = 0;
+  pDash.dashCooldown = 0.08;
+  stepPlayerPhysics(pDash, neutralInput({ dashJustPressed: true }), flatPlats, cols, 'assisted', 1 / 60, bEv);
+  assert.equal(bEv.some((e) => e.type === 'dash'), false, 'should wait for cooldown');
+  for (let i = 0; i < 8; i++) {
+    stepPlayerPhysics(pDash, neutralInput(), flatPlats, cols, 'assisted', 1 / 60, bEv);
+  }
+  assert.ok(bEv.some((e) => e.type === 'dash'), 'buffered dash should fire when cooldown completes');
 });
 

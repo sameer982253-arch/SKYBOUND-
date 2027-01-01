@@ -32,6 +32,15 @@ export type PlatformKind =
   | 'rotating'
   | 'bounce'
   | 'crumble'
+  | 'boost'
+  | 'wind'
+  | 'blink'
+  | 'ring_gate'
+  | 'conveyor'
+  | 'geyser'
+  | 'ice'
+  | 'seesaw'
+  | 'gust'
   | 'marble'
   | 'checkpoint'
   | 'summit';
@@ -96,6 +105,20 @@ export interface PlatformDef {
   moving?: MovingSpec;
   rotating?: RotatingSpec;
   bounceVelocity?: number;
+  boost?: { dirX: number; dirZ: number; speed: number; liftY?: number };
+  wind?: { height: number; lift: number; radius: number };
+  blink?: { period: number; onRatio: number; phase: number };
+  sweeper?: { speed: number; length: number; height: number; phase: number };
+  ringGate?: { radius: number; boostSpeed: number; liftY: number };
+  conveyor?: { dirX: number; dirZ: number; speed: number };
+  geyser?: { period: number; activeDuration: number; phase: number; height: number; lift: number; radius: number };
+  pendulum?: { speed: number; maxAngle: number; length: number; radius: number; axis: 'x' | 'z'; phase: number; height: number };
+  seesaw?: { axis: 'x' | 'z'; maxTilt: number };
+  gust?: { dirX: number; dirZ: number; force: number; height: number; radius: number };
+  searchlight?: { speed: number; range: number; halfAngle: number; phase: number; towerHeight: number };
+  piston?: { period: number; phase: number; width: number; depth: number; liftHeight: number };
+  shockwave?: { period: number; maxRadius: number; phase: number };
+  lanternCage?: { height: number; phase: number };
   checkpointIndex?: number;
   checkpointLabel?: string;
   decor?: 'arch' | 'pillar' | 'flag' | 'tree' | 'crate' | 'lamp' | 'ring' | 'astrolabe';
@@ -103,6 +126,8 @@ export interface PlatformDef {
   routeOrder?: number;
   /** True when the jump onto this platform uses a preceding bounce pad */
   viaBounce?: boolean;
+  /** True when the jump uses a preceding wind column or boost/ring gate */
+  viaAssist?: boolean;
   /** Optional explicit prev id for reachability test */
   prevId?: string;
 }
@@ -121,6 +146,28 @@ export interface RuntimePlatformState {
   // crumble state
   crumbleState: 'solid' | 'shaking' | 'gone';
   crumbleTimer: number;
+  // blink phase platform state
+  blinkState: 'solid' | 'warn' | 'gone';
+  // spinning sweeper obstacle angle
+  sweeperAngle: number;
+  // ring gate cooldown & boost pad flash
+  ringCooldown: number;
+  boostPulse: number;
+  // exclusive biome mechanic states
+  geyserState: 'idle' | 'warn' | 'erupt';
+  geyserCooldown: number;
+  pendulumAngle: number;
+  seesawTilt: number;
+  // INSIDE & Little Nightmares suspense mechanic states
+  searchlightAngle: number;
+  searchlightAlert: boolean;
+  searchlightCooldown: number;
+  pistonState: 'up' | 'warn' | 'slam' | 'lift';
+  pistonHeight: number;
+  pistonCooldown: number;
+  shockwaveRadius: number;
+  shockwaveActive: boolean;
+  shockwaveCooldown: number;
   // bounce animation
   bouncePulse: number;
 }
@@ -141,6 +188,10 @@ export interface WorldBoxCollider {
   dz: number;
   dAngle: number;
   bounceVelocity: number;
+  boost?: { dirX: number; dirZ: number; speed: number; liftY?: number };
+  conveyor?: { dirX: number; dirZ: number; speed: number };
+  seesawAxis?: 'x' | 'z';
+  seesawTilt?: number;
 }
 
 export interface PlayerState {
@@ -158,6 +209,7 @@ export interface PlayerState {
   jumpBufferTimer: number;
   dashCooldown: number;
   dashTimer: number;
+  dashBufferTimer: number;
   dashDirX: number;
   dashDirZ: number;
   dashAvailable: boolean;
@@ -172,6 +224,12 @@ export interface PlayerState {
   squashY: number;
   lastLandSpeed: number;
   hitstopTimer: number;
+  boostTimer: number;
+  inWind: boolean;
+  onIce: boolean;
+  inGust: boolean;
+  airFlipTimer: number;
+  landRecovery: number;
   reachedSummit: boolean;
 }
 
@@ -192,6 +250,14 @@ export interface PhysicsEvent {
     | 'dash'
     | 'mantle'
     | 'bounce'
+    | 'boost'
+    | 'ringGate'
+    | 'sweeperHit'
+    | 'geyser'
+    | 'pendulumHit'
+    | 'searchlightHit'
+    | 'pistonHit'
+    | 'shockwaveHit'
     | 'crumbleStart'
     | 'fallReset'
     | 'checkpoint'
@@ -221,6 +287,7 @@ export interface HudSnapshot {
   totalCheckpoints: number;
   dashCooldownRatio: number; // 0 = ready, 1 = just used
   dashAvailable: boolean;
+  sprintActive: boolean;
   grounded: boolean;
   mode: GameMode;
   speed: number;
@@ -267,6 +334,91 @@ export interface RemotePlayerSnapshot {
   altitude: number;
   falls: number;
   summitReached: boolean;
+  outfitId?: OutfitId;
+}
+
+export type OutfitId =
+  | 'sky_nomad'
+  | 'crimson_ronin'
+  | 'jade_ranger'
+  | 'solar_paladin'
+  | 'frost_valkyrie'
+  | 'obsidian_phantom';
+
+export type SquadSize = 1 | 2 | 4;
+
+export type PlayType = 'solo' | 'multiplayer';
+
+export type GraphicsQuality = 'low' | 'medium' | 'high';
+
+export interface GameSettings {
+  sfxVolume: number; // 0..1
+  windVolume: number; // 0..1
+  lookSensitivity: number; // 0.5..2.0
+  graphicsQuality: GraphicsQuality;
+  showTouchOnDesktop: boolean;
+}
+
+export interface PlayerDirectoryEntry {
+  id: string;
+  name: string;
+  outfitId: OutfitId;
+  color: string;
+  online: boolean;
+  bestAltitude: number;
+  roomCode: string | null;
+  relation: 'none' | 'friend' | 'outgoing' | 'incoming';
+}
+
+export interface FriendInfo {
+  id: string;
+  name: string;
+  outfitId: OutfitId;
+  color: string;
+  online: boolean;
+  bestAltitude: number;
+  roomCode: string | null;
+}
+
+export interface FriendRequestInfo {
+  id: string;
+  fromId: string;
+  fromName: string;
+  fromOutfitId: OutfitId;
+  fromColor: string;
+  createdAt: string;
+}
+
+export interface PartyMemberInfo {
+  id: string;
+  name: string;
+  outfitId: OutfitId;
+  color: string;
+  ready: boolean;
+  isLeader: boolean;
+  online: boolean;
+}
+
+export interface PartyState {
+  partyId: string;
+  leaderId: string;
+  maxSize: SquadSize;
+  locationId: LocationId;
+  mode: GameMode;
+  roomCode: string;
+  members: PartyMemberInfo[];
+}
+
+export interface PartyInviteInfo {
+  inviteId: string;
+  partyId: string;
+  fromId: string;
+  fromName: string;
+  fromOutfitId: OutfitId;
+  maxSize: SquadSize;
+  locationId: LocationId;
+  mode: GameMode;
+  createdAt: string;
 }
 
 export interface RoomSummary {

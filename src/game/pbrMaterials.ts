@@ -403,22 +403,23 @@ totalEmissiveRadiance += vec3(${tintVec}) * sbMask * ${intensity.toFixed(2)};`,
     albedoAmp: number,
     roughAmp: number,
   ) => {
-    mat.customProgramCacheKey = () => cacheKey;
+    mat.customProgramCacheKey = () => `${cacheKey}-fast-v3`;
     mat.onBeforeCompile = (shader) => {
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
-          `#include <common>\nvarying vec3 vMacroWorldPos;`,
+          `#include <common>\nvarying vec3 vMacroWorldPos;\nvarying float vMacroWorldUp;`,
         )
         .replace(
           '#include <worldpos_vertex>',
-          `#include <worldpos_vertex>\nvMacroWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
+          `#include <worldpos_vertex>\nvMacroWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvMacroWorldUp = normalize(mat3(modelMatrix) * objectNormal).y;`,
         );
       shader.fragmentShader = shader.fragmentShader
         .replace(
           '#include <common>',
           `#include <common>
 varying vec3 vMacroWorldPos;
+varying float vMacroWorldUp;
 float mHash(vec2 p) {
   return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
 }
@@ -431,25 +432,20 @@ float mNoise(vec2 p) {
     mix(mHash(i + vec2(0.0, 1.0)), mHash(i + vec2(1.0, 1.0)), u.x),
     u.y
   );
-}
-float mFbm(vec2 p) {
-  float v = 0.0;
-  v += 0.55 * mNoise(p);
-  v += 0.30 * mNoise(p * 2.13 + vec2(4.2, 1.7));
-  v += 0.15 * mNoise(p * 4.37 - vec2(2.6, 5.1));
-  return v;
 }`,
         )
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
-float mN = mFbm(vMacroWorldPos.xz * ${scale.toFixed(3)} + vMacroWorldPos.y * ${(scale * 0.45).toFixed(3)});
-diffuseColor.rgb *= (1.0 + (mN - 0.5) * ${albedoAmp.toFixed(3)});`,
+vec2 mUv = vMacroWorldPos.xz * ${scale.toFixed(3)} + vec2(vMacroWorldPos.y * ${(scale * 0.52).toFixed(3)}, -vMacroWorldPos.y * ${(scale * 0.34).toFixed(3)});
+float mN = mNoise(mUv) * 0.65 + mNoise(mUv * 2.4 + vec2(3.7, 1.9)) * 0.35;
+float mAo = mix(0.86, 1.03, smoothstep(-0.35, 0.72, vMacroWorldUp));
+diffuseColor.rgb *= (1.0 + (mN - 0.5) * ${albedoAmp.toFixed(3)}) * mAo;`,
         )
         .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
-roughnessFactor = clamp(roughnessFactor + (mN - 0.5) * ${roughAmp.toFixed(3)}, 0.12, 1.0);`,
+roughnessFactor = clamp(roughnessFactor + (mN - 0.5) * ${roughAmp.toFixed(3)}, 0.14, 1.0);`,
         );
     };
   };
@@ -596,12 +592,13 @@ roughnessFactor = clamp(roughnessFactor + (mN - 0.5) * ${roughAmp.toFixed(3)}, 0
 
   const rockUnder = reg(
     new THREE.MeshStandardMaterial({
-      color: 0x7c756c,
+      color: 0x766e64,
       roughness: 0.94,
       metalness: 0.02,
       flatShading: true,
     }),
   );
+  attachWorldMacroNoise(rockUnder, 'sb-rockunder-macro', 0.16, 0.28, 0.2);
 
   const foliage = reg(
     new THREE.MeshStandardMaterial({
@@ -639,11 +636,11 @@ roughnessFactor = clamp(roughnessFactor + (mN - 0.5) * ${roughAmp.toFixed(3)}, 0
 
   const cloud = reg(
     new THREE.MeshStandardMaterial({
-      color: 0xf7f5f0,
+      color: 0xf1f3f7,
       roughness: 0.98,
       metalness: 0.0,
-      emissive: 0xd9e4f0,
-      emissiveIntensity: 0.14,
+      emissive: 0xc8daf0,
+      emissiveIntensity: 0.06,
     }),
   );
 
@@ -714,10 +711,10 @@ roughnessFactor = clamp(roughnessFactor + (mN - 0.5) * ${roughAmp.toFixed(3)}, 0
       cloud.emissiveIntensity = 0.18;
       foliage.color.setHex(0x3b6e78);
     } else {
-      rockUnder.color.setHex(0x7c756c);
-      cloud.color.setHex(0xf7f5f0);
-      cloud.emissive.setHex(0xd9e4f0);
-      cloud.emissiveIntensity = 0.14;
+      rockUnder.color.setHex(0x766e64);
+      cloud.color.setHex(0xf1f3f7);
+      cloud.emissive.setHex(0xc8daf0);
+      cloud.emissiveIntensity = 0.06;
       foliage.color.setHex(0x568452);
     }
   };

@@ -1,11 +1,19 @@
 import { sanitizeCallsign, sanitizeRoomCode } from './leaderboard';
+import { getOrCreatePersistentPlayerId } from './outfits';
 import type {
+  FriendInfo,
+  FriendRequestInfo,
   GameMode,
   LeaderboardEntry,
   LocationId,
   MultiplayerStatus,
+  OutfitId,
+  PartyInviteInfo,
+  PartyState,
+  PlayerDirectoryEntry,
   RemotePlayerSnapshot,
   RoomSummary,
+  SquadSize,
 } from './types';
 
 export interface OutgoingPlayerState {
@@ -23,19 +31,74 @@ export interface OutgoingPlayerState {
   summitReached: boolean;
 }
 
+export interface SocialSyncData {
+  friends: FriendInfo[];
+  requests: FriendRequestInfo[];
+  directory: PlayerDirectoryEntry[];
+}
+
 export interface MultiplayerCallbacks {
   onStatus: (status: MultiplayerStatus) => void;
   onRemotePlayers: (players: RemotePlayerSnapshot[]) => void;
   onServerLeaderboard: (entries: LeaderboardEntry[]) => void;
   onRoomLocationSync?: (locationId: LocationId, roomCode: string) => void;
+  onSocialSync?: (data: SocialSyncData) => void;
+  onPartyUpdate?: (party: PartyState | null) => void;
+  onPartyInvite?: (invite: PartyInviteInfo) => void;
+  onPartyStarted?: (data: { roomCode: string; locationId: LocationId; mode: GameMode }) => void;
+  onVoiceSignal?: (fromId: string, payload: Record<string, unknown>) => void;
+}
+
+function getBackendBaseUrl(): string {
+  try {
+    const raw = (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+      ?.VITE_BACKEND_URL;
+    if (typeof raw === 'string' && raw.trim().length > 0) {
+      return raw.trim().replace(/\/+$/, '');
+    }
+  } catch {
+    // Fallback to same-origin when env is unavailable
+  }
+  return '';
+}
+
+function resolveApiUrl(path: string): string {
+  return `${getBackendBaseUrl()}${path}`;
+}
+
+function resolveWsUrl(): string {
+  const base = getBackendBaseUrl();
+  if (base) {
+    const u = new URL(base);
+    const protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${protocol}//${u.host}/ws`;
+  }
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${window.location.host}/ws`;
 }
 
 export async function fetchRoomSummaries(): Promise<RoomSummary[]> {
   try {
-    const res = await fetch('/api/rooms', { cache: 'no-store' });
+    const res = await fetch(resolveApiUrl('/api/rooms'), { cache: 'no-store' });
     if (!res.ok) return [];
     const data = await res.json();
     return Array.isArray(data?.rooms) ? data.rooms : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchPlayersDirectory(
+  excludeId: string,
+  search = '',
+  limit = 20,
+): Promise<PlayerDirectoryEntry[]> {
+  try {
+    const q = new URLSearchParams({ exclude: excludeId, search, limit: String(limit) });
+    const res = await fetch(resolveApiUrl(`/api/players?${q.toString()}`), { cache: 'no-store' });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data?.players) ? data.players : [];
   } catch {
     return [];
   }
@@ -47,7 +110,9 @@ export async function fetchServerLeaderboard(
 ): Promise<LeaderboardEntry[]> {
   try {
     const q = new URLSearchParams({ location, mode });
-    const res = await fetch(`/api/leaderboard?${q.toString()}`, { cache: 'no-store' });
+    const res = await fetch(resolveApiUrl(`/api/leaderboard?${q.toString()}`), {
+      cache: 'no-store',
+    });
     if (!res.ok) return [];
     const data = await res.json();
     return Array.isArray(data?.entries) ? data.entries : [];
@@ -63,9 +128,11 @@ export class MultiplayerClient {
   private reconnectTimer: number | null = null;
   private reconnectAttempts = 0;
 
+  private clientId = getOrCreatePersistentPlayerId();
   private roomCode = 'CITADEL';
   private locationId: LocationId = 'sunlit_citadel';
   private callsign = 'Sky Runner';
+  private outfitId: OutfitId = 'sky_nomad';
 
   private playerId: string | null = null;
   private playerColor = '#f0b44c';
@@ -80,32 +147,45 @@ export class MultiplayerClient {
     this.cb = callbacks;
   }
 
-  public connect(roomCode: string, locationId: LocationId, callsign: string): void {
+  public getClientId(): string {
+    return this.clientId;
+  }
+
+  public connect(
+    roomCode: string,
+    locationId: LocationId,
+    callsign: string,
+    outfitId: OutfitId = 'sky_nomad',
+  ): void {
     this.destroyed = false;
     this.roomCode = sanitizeRoomCode(roomCode);
     this.locationId = locationId;
     this.callsign = sanitizeCallsign(callsign);
+    this.outfitId = outfitId;
 
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.sendJoin();
       return;
     }
-    if (this.ws && this.ws.readyState === WebSocket.CONNECTING) {
-      return;
-    }
-
+    if (this.ws && this.ws.readyState === WebSocket.CONNECTING) return;
     this.openSocket();
   }
 
-  public joinRoom(roomCode: string, locationId: LocationId, callsign: string): void {
+  public joinRoom(
+    roomCode: string,
+    locationId: LocationId,
+    callsign: string,
+    outfitId?: OutfitId,
+  ): void {
     this.roomCode = sanitizeRoomCode(roomCode);
     this.locationId = locationId;
     this.callsign = sanitizeCallsign(callsign);
+    if (outfitId) this.outfitId = outfitId;
     this.error = null;
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.sendJoin();
     } else {
-      this.connect(this.roomCode, this.locationId, this.callsign);
+      this.connect(this.roomCode, this.locationId, this.callsign, this.outfitId);
     }
   }
 
@@ -114,15 +194,73 @@ export class MultiplayerClient {
     this.send({ type: 'player:rename', name: this.callsign });
   }
 
+  public setOutfit(outfitId: OutfitId): void {
+    this.outfitId = outfitId;
+    this.send({ type: 'player:outfit', outfitId });
+  }
+
+  public refreshSocial(): void {
+    this.send({ type: 'social:refresh' });
+  }
+
+  public sendFriendRequest(targetId: string): void {
+    this.send({ type: 'friend:send', targetId });
+  }
+
+  public acceptFriendRequest(requestId: string): void {
+    this.send({ type: 'friend:accept', requestId });
+  }
+
+  public declineFriendRequest(requestId: string): void {
+    this.send({ type: 'friend:decline', requestId });
+  }
+
+  public removeFriend(friendId: string): void {
+    this.send({ type: 'friend:remove', friendId });
+  }
+
+  public createParty(maxSize: SquadSize, locationId: LocationId, mode: GameMode): void {
+    this.send({ type: 'party:create', maxSize, locationId, mode });
+  }
+
+  public configureParty(maxSize: SquadSize, locationId: LocationId, mode: GameMode): void {
+    this.send({ type: 'party:config', maxSize, locationId, mode });
+  }
+
+  public inviteToParty(targetId: string, maxSize: SquadSize): void {
+    this.send({ type: 'party:invite', targetId, maxSize });
+  }
+
+  public acceptPartyInvite(partyId: string): void {
+    this.send({ type: 'party:accept', partyId });
+  }
+
+  public leaveParty(): void {
+    this.send({ type: 'party:leave' });
+  }
+
+  public setPartyReady(ready: boolean): void {
+    this.send({ type: 'party:ready', ready });
+  }
+
+  public kickFromParty(targetId: string): void {
+    this.send({ type: 'party:kick', targetId });
+  }
+
+  public startPartyMatch(locationId: LocationId, mode: GameMode): void {
+    this.send({ type: 'party:start', locationId, mode });
+  }
+
+  public sendVoiceSignal(targetId: string, payload: Record<string, unknown>): void {
+    this.send({ type: 'voice:signal', targetId, payload });
+  }
+
   public sendPlayerState(state: OutgoingPlayerState, force = false): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.playerId) return;
     const now = performance.now();
-    if (!force && now - this.lastSendAt < 64) return; // ~15.5 Hz throttle
+    if (!force && now - this.lastSendAt < 64) return;
     this.lastSendAt = now;
-    this.send({
-      type: 'player:state',
-      ...state,
-    });
+    this.send({ type: 'player:state', ...state });
   }
 
   public sendRecord(params: {
@@ -169,8 +307,7 @@ export class MultiplayerClient {
     this.error = null;
     this.emitStatus();
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${protocol}//${window.location.host}/ws`;
+    const url = resolveWsUrl();
 
     let ws: WebSocket;
     try {
@@ -225,9 +362,11 @@ export class MultiplayerClient {
   private sendJoin(): void {
     this.send({
       type: 'room:join',
+      clientId: this.clientId,
       roomCode: this.roomCode,
       locationId: this.locationId,
       name: this.callsign,
+      outfitId: this.outfitId,
     });
   }
 
@@ -314,6 +453,39 @@ export class MultiplayerClient {
       if (Array.isArray(msg.entries)) {
         this.cb.onServerLeaderboard(msg.entries as LeaderboardEntry[]);
       }
+      return;
+    }
+
+    if (type === 'social:sync') {
+      this.cb.onSocialSync?.({
+        friends: Array.isArray(msg.friends) ? (msg.friends as FriendInfo[]) : [],
+        requests: Array.isArray(msg.requests) ? (msg.requests as FriendRequestInfo[]) : [],
+        directory: Array.isArray(msg.directory) ? (msg.directory as PlayerDirectoryEntry[]) : [],
+      });
+      return;
+    }
+
+    if (type === 'party:update') {
+      this.cb.onPartyUpdate?.((msg.party as PartyState | null) ?? null);
+      return;
+    }
+
+    if (type === 'party:invite' && msg.invite) {
+      this.cb.onPartyInvite?.(msg.invite as PartyInviteInfo);
+      return;
+    }
+
+    if (type === 'party:started' && typeof msg.roomCode === 'string') {
+      this.cb.onPartyStarted?.({
+        roomCode: msg.roomCode,
+        locationId: msg.locationId as LocationId,
+        mode: msg.mode as GameMode,
+      });
+      return;
+    }
+
+    if (type === 'voice:signal' && typeof msg.fromId === 'string' && msg.payload) {
+      this.cb.onVoiceSignal?.(msg.fromId, msg.payload as Record<string, unknown>);
     }
   }
 

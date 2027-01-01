@@ -1,22 +1,10 @@
 import * as THREE from 'three';
-import { createContactShadowTexture, type MaterialLibrary } from './pbrMaterials';
+import { createPlayerRig, type PlayerRig } from './characterBuilder';
+import { buildDetailField, updateDetailField, type DetailFieldRig } from './detailInstancer';
+import type { MaterialLibrary } from './pbrMaterials';
 import type { LocationDef, PlatformDef, RuntimePlatformState, SkyShaderMode } from './types';
 
-export interface PlayerRig {
-  root: THREE.Group;
-  bodyTilt: THREE.Group;
-  torso: THREE.Mesh;
-  headGroup: THREE.Group;
-  armL: THREE.Group;
-  armR: THREE.Group;
-  legL: THREE.Group;
-  legR: THREE.Group;
-  scarfSegments: THREE.Mesh[];
-  packLightMat: THREE.MeshStandardMaterial;
-  shadowDisc: THREE.Mesh;
-  shadowMat: THREE.MeshBasicMaterial;
-  dispose: () => void;
-}
+export { createPlayerRig, type PlayerRig };
 
 export interface SkyDomeRig {
   mesh: THREE.Mesh;
@@ -56,10 +44,34 @@ export interface PlatformVisual {
   flagCloth?: THREE.Mesh;
   beaconOrb?: THREE.Mesh;
   beaconRing?: THREE.Mesh;
+  beaconRingOuter?: THREE.Mesh;
+  beaconPulseRing?: THREE.Mesh;
+  beaconBeam?: THREE.Mesh;
+  beaconBeamMat?: THREE.MeshBasicMaterial;
+  beaconPulseMat?: THREE.MeshBasicMaterial;
   astrolabeOuter?: THREE.Mesh;
   astrolabeInner?: THREE.Mesh;
   crumbleMatDefault?: THREE.Material;
   guideLine?: THREE.Mesh;
+  sweeperGroup?: THREE.Group;
+  windRings?: THREE.Mesh[];
+  ringGateMesh?: THREE.Mesh;
+  boostMat?: THREE.MeshStandardMaterial;
+  blinkDefaultMat?: THREE.Material;
+  conveyorBars?: THREE.Mesh[];
+  geyserColumn?: THREE.Mesh;
+  geyserCoreMat?: THREE.MeshBasicMaterial;
+  pendulumPivot?: THREE.Group;
+  seesawGroup?: THREE.Group;
+  gustRibbons?: THREE.Mesh[];
+  searchlightPivot?: THREE.Group;
+  searchlightConeMat?: THREE.MeshBasicMaterial;
+  searchlightEyeMat?: THREE.MeshStandardMaterial;
+  pistonHead?: THREE.Group;
+  pistonEdgeMat?: THREE.MeshStandardMaterial;
+  shockwaveRing?: THREE.Mesh;
+  shockwaveMat?: THREE.MeshBasicMaterial;
+  lanternCagePivot?: THREE.Group;
 }
 
 export interface CloudDriftItem {
@@ -99,10 +111,13 @@ export interface WorldVisuals {
   platformVisuals: Map<string, PlatformVisual>;
   cloudMesh: THREE.InstancedMesh;
   cloudItems: CloudDriftItem[];
-  wispMesh: THREE.InstancedMesh;
-  wispData: { x: number; y: number; z: number; speed: number; phase: number }[];
   pennants: THREE.Mesh[];
+  spinners: { obj: THREE.Object3D; speed: number; axis: 'x' | 'y' | 'z' }[];
+  floaters: { obj: THREE.Object3D; baseY: number; amp: number; speed: number; phase: number }[];
+  skyRings: { obj: THREE.Object3D; speed: number; bobPhase: number }[];
   particles: ParticlePool;
+  detailField: DetailFieldRig;
+  lastCloudSync: number;
   dispose: () => void;
 }
 
@@ -354,214 +369,23 @@ export function createShaderSeaPlane(location: LocationDef): ShaderSeaRig {
   return { mesh, material, uniforms };
 }
 
-export function createPlayerRig(
-  mats: MaterialLibrary,
-  scene: THREE.Scene,
-  accentColorHex?: string,
-): PlayerRig {
-  const root = new THREE.Group();
-  const bodyTilt = new THREE.Group();
-  root.add(bodyTilt);
-
-  const localMats: THREE.Material[] = [];
-  const accentMat = accentColorHex
-    ? new THREE.MeshStandardMaterial({
-        color: new THREE.Color(accentColorHex),
-        roughness: 0.72,
-        metalness: 0.06,
-        side: THREE.DoubleSide,
-      })
-    : mats.fabricRed;
-  if (accentColorHex) localMats.push(accentMat);
-
-  const jacketMat = accentColorHex
-    ? new THREE.MeshStandardMaterial({
-        color: new THREE.Color(accentColorHex).multiplyScalar(0.55),
-        roughness: 0.76,
-        metalness: 0.1,
-      })
-    : mats.fabricSlate;
-  if (accentColorHex) localMats.push(jacketMat);
-
-  const skinMat = new THREE.MeshStandardMaterial({
-    color: 0xe3b896,
-    roughness: 0.68,
-    metalness: 0.0,
-  });
-  localMats.push(skinMat);
-
-  const bootMat = mats.leather;
-  const packLightMat = new THREE.MeshStandardMaterial({
-    color: accentColorHex ? new THREE.Color(accentColorHex) : 0x73e2f5,
-    emissive: accentColorHex ? new THREE.Color(accentColorHex) : 0x3ec8e8,
-    emissiveIntensity: 0.95,
-    roughness: 0.22,
-    metalness: 0.4,
-  });
-  localMats.push(packLightMat);
-
-  const visorLensMat = new THREE.MeshStandardMaterial({
-    color: accentColorHex ? new THREE.Color(accentColorHex) : 0x3ec8e8,
-    emissive: accentColorHex ? new THREE.Color(accentColorHex) : 0x1c7a9c,
-    emissiveIntensity: 0.45,
-    roughness: 0.12,
-    metalness: 0.85,
-  });
-  localMats.push(visorLensMat);
-
-  // Legs (hip-pivoted for natural distance-synced stride)
-  const makeLeg = (xOff: number): THREE.Group => {
-    const g = new THREE.Group();
-    g.position.set(xOff, 0.72, 0);
-    const thigh = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.42, 0.24), jacketMat);
-    thigh.position.y = -0.2;
-    thigh.castShadow = !accentColorHex;
-    const calf = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.32, 0.21), bootMat);
-    calf.position.y = -0.49;
-    calf.castShadow = !accentColorHex;
-    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.12, 0.32), bootMat);
-    foot.position.set(0, -0.66, -0.05);
-    foot.castShadow = !accentColorHex;
-    g.add(thigh, calf, foot);
-    return g;
-  };
-  const legL = makeLeg(-0.14);
-  const legR = makeLeg(0.14);
-  bodyTilt.add(legL, legR);
-
-  // Sculpted Torso (expedition jacket + harness + belt)
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.62, 0.32), jacketMat);
-  torso.position.y = 1.03;
-  torso.castShadow = !accentColorHex;
-  bodyTilt.add(torso);
-
-  const chestPlate = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.28, 0.345), mats.materials.travertine);
-  chestPlate.position.set(0, 1.09, 0);
-  bodyTilt.add(chestPlate);
-
-  const belt = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.09, 0.345), bootMat);
-  belt.position.set(0, 0.76, 0);
-  bodyTilt.add(belt);
-
-  const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.08, 0.05), mats.brass);
-  buckle.position.set(0, 0.76, -0.18);
-  bodyTilt.add(buckle);
-
-  // Backpack + brass altimeter ring
-  const pack = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.44, 0.19), mats.leather);
-  pack.position.set(0, 1.07, 0.24);
-  pack.castShadow = !accentColorHex;
-  bodyTilt.add(pack);
-
-  const packRim = new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.025, 8, 18), mats.brass);
-  packRim.position.set(0, 1.1, 0.34);
-  bodyTilt.add(packRim);
-
-  const packCore = new THREE.Mesh(new THREE.CircleGeometry(0.08, 16), packLightMat);
-  packCore.position.set(0, 1.1, 0.345);
-  bodyTilt.add(packCore);
-
-  // Arms (shoulder-pivoted)
-  const makeArm = (xOff: number): THREE.Group => {
-    const g = new THREE.Group();
-    g.position.set(xOff, 1.28, 0);
-    const upper = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.42, 0.18), jacketMat);
-    upper.position.y = -0.18;
-    upper.castShadow = !accentColorHex;
-    const glove = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.22, 0.16), bootMat);
-    glove.position.y = -0.46;
-    glove.castShadow = !accentColorHex;
-    g.add(upper, glove);
-    return g;
-  };
-  const armL = makeArm(-0.36);
-  const armR = makeArm(0.36);
-  bodyTilt.add(armL, armR);
-
-  // Head + Cowl + Brass Visor Goggles
-  const headGroup = new THREE.Group();
-  headGroup.position.set(0, 1.5, 0);
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 14, 10), skinMat);
-  head.castShadow = !accentColorHex;
-  const cowl = new THREE.Mesh(
-    new THREE.SphereGeometry(0.22, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.62),
-    accentMat,
-  );
-  cowl.rotation.x = 0.25;
-  cowl.position.y = 0.02;
-  const visorFrame = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.1, 0.1), mats.brass);
-  visorFrame.position.set(0, 0.04, -0.17);
-  const visorLens = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.06, 0.03), visorLensMat);
-  visorLens.position.set(0, 0.04, -0.22);
-  headGroup.add(head, cowl, visorFrame, visorLens);
-  bodyTilt.add(headGroup);
-
-  // Collar + 3-segment wind-reactive trailing scarf
-  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.055, 8, 16), accentMat);
-  collar.rotation.x = Math.PI * 0.5;
-  collar.position.set(0, 1.34, 0);
-  bodyTilt.add(collar);
-
-  const scarfSegments: THREE.Mesh[] = [];
-  for (let i = 0; i < 3; i++) {
-    const seg = new THREE.Mesh(new THREE.BoxGeometry(0.2 - i * 0.03, 0.04, 0.34), accentMat);
-    seg.castShadow = !accentColorHex;
-    seg.position.set(0, 1.31, 0.28 + i * 0.26);
-    bodyTilt.add(seg);
-    scarfSegments.push(seg);
-  }
-
-  scene.add(root);
-
-  // Projected radial contact shadow disc for razor-sharp 3D platform depth judgment
-  const shadowTex = createContactShadowTexture();
-  const shadowMat = new THREE.MeshBasicMaterial({
-    map: shadowTex,
-    transparent: true,
-    opacity: 0.52,
-    depthWrite: false,
-  });
-  const shadowDisc = new THREE.Mesh(new THREE.PlaneGeometry(1.45, 1.45), shadowMat);
-  shadowDisc.rotation.x = -Math.PI * 0.5;
-  shadowDisc.renderOrder = 1;
-  scene.add(shadowDisc);
-
-  return {
-    root,
-    bodyTilt,
-    torso,
-    headGroup,
-    armL,
-    armR,
-    legL,
-    legR,
-    scarfSegments,
-    packLightMat,
-    shadowDisc,
-    shadowMat,
-    dispose: () => {
-      scene.remove(root);
-      scene.remove(shadowDisc);
-      root.traverse((obj) => {
-        if ((obj as THREE.Mesh).geometry) (obj as THREE.Mesh).geometry.dispose();
-      });
-      shadowDisc.geometry.dispose();
-      shadowTex.dispose();
-      shadowMat.dispose();
-      localMats.forEach((m) => m.dispose());
-    },
-  };
-}
+// Player rig is built in ./characterBuilder and re-exported above.
 
 function makeScaledMaterial(
   base: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial,
   w: number,
   d: number,
   tintHex?: number,
+  cache?: Map<string, THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial>,
 ): THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial {
-  const m = base.clone();
   const rx = Math.max(1, Math.round(w / 3.2));
   const ry = Math.max(1, Math.round(d / 3.2));
+  const key = `${base.uuid}|${rx}|${ry}|${tintHex ?? 'none'}`;
+  if (cache) {
+    const hit = cache.get(key);
+    if (hit) return hit;
+  }
+  const m = base.clone();
   if (m.map) {
     m.map = m.map.clone();
     m.map.repeat.set(rx, ry);
@@ -580,6 +404,7 @@ function makeScaledMaterial(
   if (tintHex !== undefined) {
     m.color.setHex(tintHex);
   }
+  if (cache) cache.set(key, m);
   return m;
 }
 
@@ -589,56 +414,140 @@ function addDecor(
   mats: MaterialLibrary,
   pennants: THREE.Mesh[],
   extraRef: Partial<PlatformVisual>,
+  shaderMode: LocationDef['shaderMode'] = 'clouds',
 ): void {
   const hw = def.w * 0.5;
   const hd = def.d * 0.5;
 
   if (def.decor === 'arch') {
-    // Ancient stone victory arch framing the initial jump forward (-Z)!
-    const pillarGeo = new THREE.BoxGeometry(1.15, 5.2, 1.15);
-    const pL = new THREE.Mesh(pillarGeo, mats.materials.travertine);
-    pL.position.set(-3.4, 2.6, -hd + 1.4);
-    pL.castShadow = true;
-    pL.receiveShadow = true;
-    const pR = new THREE.Mesh(pillarGeo, mats.materials.travertine);
-    pR.position.set(3.4, 2.6, -hd + 1.4);
-    pR.castShadow = true;
-    pR.receiveShadow = true;
+    if (shaderMode === 'ember') {
+      // EMBER SPIRE EXCLUSIVE: Industrial Basalt Smelter Gate with twin smokestacks & glowing furnace grates!
+      const stackGeo = new THREE.CylinderGeometry(0.95, 1.35, 8.2, 12);
+      const stackL = new THREE.Mesh(stackGeo, mats.materials.obsidian);
+      stackL.position.set(-4.6, 4.1, -hd + 1.8);
+      stackL.castShadow = true;
+      const stackR = stackL.clone();
+      stackR.position.x = 4.6;
+      const ringMat = new THREE.MeshStandardMaterial({
+        color: 0xff7b2e,
+        emissive: 0xd9480f,
+        emissiveIntensity: 1.45,
+        roughness: 0.3,
+      });
+      const glowBandGeo = new THREE.CylinderGeometry(1.18, 1.24, 0.55, 12);
+      const bandL = new THREE.Mesh(glowBandGeo, ringMat);
+      bandL.position.set(-4.6, 6.2, -hd + 1.8);
+      const bandR = bandL.clone();
+      bandR.position.x = 4.6;
+      const capGeo = new THREE.CylinderGeometry(1.22, 1.05, 0.65, 12);
+      const capL = new THREE.Mesh(capGeo, mats.materials.steel);
+      capL.position.set(-4.6, 8.15, -hd + 1.8);
+      const capR = capL.clone();
+      capR.position.x = 4.6;
+      // Overhead steel gantry beam with glowing slag pipe
+      const gantry = new THREE.Mesh(new THREE.BoxGeometry(10.8, 0.85, 1.4), mats.materials.steel);
+      gantry.position.set(0, 5.8, -hd + 1.8);
+      gantry.castShadow = true;
+      const slagPipe = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 9.2, 10), ringMat);
+      slagPipe.rotation.z = Math.PI * 0.5;
+      slagPipe.position.set(0, 6.45, -hd + 1.8);
+      // Twin forge braziers at base flanking player forward view
+      const brazierGeo = new THREE.CylinderGeometry(0.55, 0.38, 0.9, 10);
+      const brzL = new THREE.Mesh(brazierGeo, mats.materials.copper);
+      brzL.position.set(-4.4, 0.45, -hd + 4.0);
+      const brzR = brzL.clone();
+      brzR.position.x = 4.4;
+      const fireGeo = new THREE.SphereGeometry(0.38, 10, 8);
+      const fireL = new THREE.Mesh(fireGeo, ringMat);
+      fireL.position.set(-4.4, 1.05, -hd + 4.0);
+      const fireR = fireL.clone();
+      fireR.position.x = 4.4;
+      group.add(stackL, stackR, bandL, bandR, capL, capR, gantry, slagPipe, brzL, brzR, fireL, fireR);
+    } else if (shaderMode === 'aurora') {
+      // FROST SANCTUM EXCLUSIVE: Polar Aurora Observatory Crescent Arch with rich slate-steel contrast!
+      const frostMat = new THREE.MeshStandardMaterial({
+        color: 0x5eead4,
+        emissive: 0x0f766e,
+        emissiveIntensity: 0.65,
+        roughness: 0.18,
+        metalness: 0.35,
+      });
+      const pillarMat = new THREE.MeshStandardMaterial({
+        color: 0x355c7d,
+        roughness: 0.52,
+        metalness: 0.42,
+      });
+      const basePillarGeo = new THREE.CylinderGeometry(0.58, 0.88, 5.4, 10);
+      const pL = new THREE.Mesh(basePillarGeo, pillarMat);
+      pL.position.set(-4.4, 2.7, -hd + 1.8);
+      pL.castShadow = true;
+      const pR = pL.clone();
+      pR.position.x = 4.4;
+      const archRing = new THREE.Mesh(new THREE.TorusGeometry(4.4, 0.48, 12, 36, Math.PI), mats.materials.obsidian);
+      archRing.position.set(0, 4.9, -hd + 1.8);
+      archRing.castShadow = true;
+      const innerArc = new THREE.Mesh(new THREE.TorusGeometry(3.75, 0.14, 8, 36, Math.PI), frostMat);
+      innerArc.position.set(0, 4.9, -hd + 1.8);
+      const halo = new THREE.Mesh(new THREE.TorusGeometry(1.45, 0.12, 8, 28), frostMat);
+      halo.position.set(0, 8.95, -hd + 1.8);
+      const pedGeo = new THREE.CylinderGeometry(0.32, 0.48, 1.4, 8);
+      const pdL = new THREE.Mesh(pedGeo, pillarMat);
+      pdL.position.set(-4.2, 0.7, -hd + 4.1);
+      const pdR = pdL.clone();
+      pdR.position.x = 4.2;
+      const orbGeo = new THREE.SphereGeometry(0.34, 12, 10);
+      const oL = new THREE.Mesh(orbGeo, frostMat);
+      oL.position.set(-4.2, 1.62, -hd + 4.1);
+      const oR = oL.clone();
+      oR.position.x = 4.2;
+      group.add(pL, pR, archRing, innerArc, halo, pdL, pdR, oL, oR);
+    } else {
+      // SUNLIT CITADEL: Classic Roman travertine victory arch framing initial jump forward (-Z)!
+      const pillarGeo = new THREE.BoxGeometry(1.15, 5.2, 1.15);
+      const pL = new THREE.Mesh(pillarGeo, mats.materials.travertine);
+      pL.position.set(-3.4, 2.6, -hd + 1.4);
+      pL.castShadow = true;
+      pL.receiveShadow = true;
+      const pR = new THREE.Mesh(pillarGeo, mats.materials.travertine);
+      pR.position.set(3.4, 2.6, -hd + 1.4);
+      pR.castShadow = true;
+      pR.receiveShadow = true;
 
-    const capGeo = new THREE.BoxGeometry(1.5, 0.45, 1.5);
-    const cL = new THREE.Mesh(capGeo, mats.brass);
-    cL.position.set(-3.4, 5.25, -hd + 1.4);
-    const cR = new THREE.Mesh(capGeo, mats.brass);
-    cR.position.set(3.4, 5.25, -hd + 1.4);
+      const capGeo = new THREE.BoxGeometry(1.5, 0.45, 1.5);
+      const cL = new THREE.Mesh(capGeo, mats.brass);
+      cL.position.set(-3.4, 5.25, -hd + 1.4);
+      const cR = new THREE.Mesh(capGeo, mats.brass);
+      cR.position.set(3.4, 5.25, -hd + 1.4);
 
-    const lintel = new THREE.Mesh(new THREE.BoxGeometry(8.6, 1.0, 1.4), mats.materials.travertine);
-    lintel.position.set(0, 5.9, -hd + 1.4);
-    lintel.castShadow = true;
-    lintel.receiveShadow = true;
+      const lintel = new THREE.Mesh(new THREE.BoxGeometry(8.6, 1.0, 1.4), mats.materials.travertine);
+      lintel.position.set(0, 5.9, -hd + 1.4);
+      lintel.castShadow = true;
+      lintel.receiveShadow = true;
 
-    const bannerShape = new THREE.Shape();
-    bannerShape.moveTo(-0.34, 1.2);
-    bannerShape.lineTo(0.34, 1.2);
-    bannerShape.lineTo(0.34, -0.7);
-    bannerShape.lineTo(0, -1.25);
-    bannerShape.lineTo(-0.34, -0.7);
-    bannerShape.closePath();
-    const bannerGeo = new THREE.ExtrudeGeometry(bannerShape, {
-      depth: 0.05,
-      bevelEnabled: false,
-    });
-    const bL = new THREE.Mesh(bannerGeo, mats.fabricRed);
-    bL.position.set(-2.3, 4.3, -hd + 1.9);
-    const bR = new THREE.Mesh(bannerGeo, mats.fabricRed);
-    bR.position.set(2.3, 4.3, -hd + 1.9);
-    pennants.push(bL, bR);
+      const bannerShape = new THREE.Shape();
+      bannerShape.moveTo(-0.34, 1.2);
+      bannerShape.lineTo(0.34, 1.2);
+      bannerShape.lineTo(0.34, -0.7);
+      bannerShape.lineTo(0, -1.25);
+      bannerShape.lineTo(-0.34, -0.7);
+      bannerShape.closePath();
+      const bannerGeo = new THREE.ExtrudeGeometry(bannerShape, {
+        depth: 0.05,
+        bevelEnabled: false,
+      });
+      const bL = new THREE.Mesh(bannerGeo, mats.fabricRed);
+      bL.position.set(-2.3, 4.3, -hd + 1.9);
+      const bR = new THREE.Mesh(bannerGeo, mats.fabricRed);
+      bR.position.set(2.3, 4.3, -hd + 1.9);
+      pennants.push(bL, bR);
 
-    group.add(pL, pR, cL, cR, lintel, bL, bR);
+      group.add(pL, pR, cL, cR, lintel, bL, bR);
+    }
   } else if (def.decor === 'flag') {
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 3.8, 8), mats.brass);
     pole.position.set(hw - 1.0, 1.9, -hd + 1.0);
     pole.castShadow = true;
-    const finial = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), mats.beaconGlow);
+    const finial = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8), mats.beaconGlow);
     finial.position.set(hw - 1.0, 3.9, -hd + 1.0);
     const cloth = new THREE.Mesh(
       new THREE.BoxGeometry(1.35, 0.72, 0.06),
@@ -663,11 +572,11 @@ function addDecor(
     const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.36, 2.2, 8), mats.materials.timber);
     trunk.position.set(hw - 1.3, 1.1, hd - 1.3);
     trunk.castShadow = true;
-    const crown1 = new THREE.Mesh(new THREE.DodecahedronGeometry(1.25, 0), mats.foliage);
+    const crown1 = new THREE.Mesh(new THREE.SphereGeometry(1.15, 10, 8), mats.foliage);
     crown1.position.set(hw - 1.2, 2.6, hd - 1.3);
     crown1.scale.set(1.15, 0.78, 1.1);
     crown1.castShadow = true;
-    const crown2 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.85, 0), mats.foliage);
+    const crown2 = new THREE.Mesh(new THREE.SphereGeometry(0.78, 8, 7), mats.foliage);
     crown2.position.set(hw - 1.85, 2.2, hd - 0.9);
     crown2.castShadow = true;
     group.add(trunk, crown1, crown2);
@@ -686,66 +595,234 @@ function addDecor(
     post.position.set(hw - 0.85, 1.3, hd - 0.85);
     const arm = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.08, 0.08), mats.brass);
     arm.position.set(hw - 1.08, 2.52, hd - 0.85);
-    const lantern = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), mats.beaconGlow);
+    const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.21, 10, 8), mats.beaconGlow);
     lantern.position.set(hw - 1.28, 2.25, hd - 0.85);
     group.add(post, arm, lantern);
   } else if (def.decor === 'ring') {
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.09, 10, 28), mats.brass);
-    ring.position.set(0, 1.65, 0);
-    ring.rotation.y = Math.PI * 0.25;
-    ring.castShadow = true;
-    group.add(ring);
+    // Solid horizontal walkable Ring Platform inlay (NO floating vertical hoop!)
+    const ringRadius = Math.max(1.8, Math.min(def.w, def.d) * 0.42);
+    const outerRing = new THREE.Mesh(
+      new THREE.TorusGeometry(ringRadius, 0.22, 10, 32),
+      mats.brass,
+    );
+    outerRing.rotation.x = Math.PI * 0.5;
+    outerRing.position.set(0, 0.06, 0);
+    const innerRing = new THREE.Mesh(
+      new THREE.TorusGeometry(ringRadius * 0.62, 0.11, 8, 28),
+      new THREE.MeshStandardMaterial({
+        color: shaderMode === 'aurora' ? 0x5eead4 : shaderMode === 'ember' ? 0xff9f43 : 0xf4cf85,
+        emissive: shaderMode === 'aurora' ? 0x0f766e : shaderMode === 'ember' ? 0x9a3412 : 0x7c5812,
+        emissiveIntensity: 0.7,
+        roughness: 0.25,
+        metalness: 0.4,
+      }),
+    );
+    innerRing.rotation.x = Math.PI * 0.5;
+    innerRing.position.set(0, 0.05, 0);
+    group.add(outerRing, innerRing);
   } else if (def.decor === 'astrolabe') {
-    // Grand Sky Crown Summit Monument!
-    const numCols = 6;
-    const radius = 4.9;
-    for (let i = 0; i < numCols; i++) {
-      const a = (i / numCols) * Math.PI * 2;
-      const cx = Math.cos(a) * radius;
-      const cz = Math.sin(a) * radius;
+    // Open Sky Crown Summit Monument positioned cleanly at the FAR BACK edge
+    // so the center/front victory deck and camera stay 100% unobstructed!
+    const backZ = -def.d * 0.36;
+
+    // Flat glowing golden floor victory ring right on the open center deck
+    const floorRing = new THREE.Mesh(
+      new THREE.TorusGeometry(2.6, 0.11, 10, 40),
+      mats.checkpointActive,
+    );
+    floorRing.rotation.x = Math.PI * 0.5;
+    floorRing.position.y = 0.07;
+
+    // Two slim framing marble pillars ONLY at the far back corners
+    for (const sx of [-4.4, 4.4]) {
       const col = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.36, 0.44, 5.2, 12),
+        new THREE.CylinderGeometry(0.24, 0.3, 4.8, 12),
         mats.materials.marble,
       );
-      col.position.set(cx, 2.6, cz);
+      col.position.set(sx, 2.4, backZ);
       col.castShadow = true;
-      const base = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.4, 1.05), mats.brass);
-      base.position.set(cx, 0.2, cz);
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.42, 1.1), mats.brass);
-      cap.position.set(cx, 5.3, cz);
+      const base = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.3, 0.76), mats.brass);
+      base.position.set(sx, 0.15, backZ);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.3, 0.8), mats.brass);
+      cap.position.set(sx, 4.9, backZ);
       group.add(col, base, cap);
     }
 
+    // Compact elevated astrolabe crown on the far back edge (high above head)
     const pedestal = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.3, 1.8, 1.2, 12),
+      new THREE.CylinderGeometry(0.55, 0.78, 1.0, 12),
       mats.materials.obsidian,
     );
-    pedestal.position.y = 0.6;
-    const outerRing = new THREE.Mesh(new THREE.TorusGeometry(2.8, 0.16, 12, 36), mats.brass);
-    outerRing.position.y = 4.4;
-    const innerRing = new THREE.Mesh(new THREE.TorusGeometry(2.0, 0.12, 12, 32), mats.brass);
-    innerRing.position.y = 4.4;
+    pedestal.position.set(0, 0.5, backZ);
+    const outerRing = new THREE.Mesh(new THREE.TorusGeometry(1.55, 0.1, 10, 32), mats.brass);
+    outerRing.position.set(0, 4.8, backZ);
+    const innerRing = new THREE.Mesh(new THREE.TorusGeometry(1.08, 0.08, 10, 28), mats.brass);
+    innerRing.position.set(0, 4.8, backZ);
     innerRing.rotation.x = Math.PI * 0.35;
-    const crownCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.95, 1), mats.beaconGlow);
-    crownCore.position.y = 4.4;
+    const crownCore = new THREE.Mesh(new THREE.SphereGeometry(0.46, 14, 10), mats.beaconGlow);
+    crownCore.position.set(0, 4.8, backZ);
 
-    // Towering Sky Beacon Beam visible from far below
+    // Subtle slender distant sky beam rising behind the monument (never covering the player)
     const beam = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.45, 0.9, 65, 14, 1, true),
+      new THREE.CylinderGeometry(0.22, 0.42, 52, 12, 1, true),
       new THREE.MeshBasicMaterial({
         color: 0xffd578,
         transparent: true,
-        opacity: 0.22,
+        opacity: 0.12,
         side: THREE.DoubleSide,
         depthWrite: false,
       }),
     );
-    beam.position.y = 36;
+    beam.position.set(0, 30, backZ);
 
     extraRef.astrolabeOuter = outerRing;
     extraRef.astrolabeInner = innerRing;
     extraRef.beaconOrb = crownCore;
-    group.add(pedestal, outerRing, innerRing, crownCore, beam);
+    group.add(floorRing, pedestal, outerRing, innerRing, crownCore, beam);
+  }
+}
+
+/**
+ * Adds unmistakable stage-specific architecture & props after every checkpoint
+ * so each climb tier feels like a completely different sky sanctuary.
+ */
+function addStageDistinctProps(
+  group: THREE.Group,
+  def: PlatformDef,
+  idx: number,
+  zoneIdx: number,
+  mats: MaterialLibrary,
+  location: LocationDef,
+  spinners: { obj: THREE.Object3D; speed: number; axis: 'x' | 'y' | 'z' }[],
+  floaters: { obj: THREE.Object3D; baseY: number; amp: number; speed: number; phase: number }[],
+  pennants: THREE.Mesh[],
+  trackG: <T extends THREE.BufferGeometry>(g: T) => T,
+  trackM: <T extends THREE.Material>(m: T) => T,
+): void {
+  if (def.rotating || def.kind === 'bounce' || def.kind === 'crumble' || def.kind === 'summit') return;
+  if (def.w < 3.2 || def.d < 3.2) return;
+  // Alternate side placement so center jumping sightlines always stay crystal clear
+  const sideX = idx % 2 === 0 ? -def.w * 0.5 + 0.72 : def.w * 0.5 - 0.72;
+  const sideZ = idx % 3 === 0 ? -def.d * 0.5 + 0.72 : def.d * 0.5 - 0.72;
+  const variant = idx % 3;
+
+  if (zoneIdx === 0) {
+    // Zone 0 (Meadow Ruins / Basalt Gate / Frost Bay): mossy arches, sundials, hanging vines & stone planters
+    if (variant === 0) {
+      // Miniature mossy stone planter with rounded shrub
+      const base = new THREE.Mesh(trackG(new THREE.BoxGeometry(0.65, 0.42, 0.65)), mats.materials.travertine);
+      base.position.set(sideX, 0.21, sideZ);
+      const shrub = new THREE.Mesh(trackG(new THREE.SphereGeometry(0.38, 8, 7)), mats.foliage);
+      shrub.position.set(sideX, 0.54, sideZ);
+      shrub.scale.set(1.1, 0.72, 1.0);
+      group.add(base, shrub);
+    } else if (variant === 1) {
+      // Carved sky-sundial pedestal with smooth golden orb
+      const shaft = new THREE.Mesh(trackG(new THREE.CylinderGeometry(0.16, 0.24, 1.35, 8)), mats.materials.travertine);
+      shaft.position.set(sideX, 0.68, sideZ);
+      const dial = new THREE.Mesh(trackG(new THREE.TorusGeometry(0.32, 0.04, 6, 16)), mats.brass);
+      dial.position.set(sideX, 1.52, sideZ);
+      dial.rotation.x = Math.PI * 0.35;
+      const orb = new THREE.Mesh(trackG(new THREE.SphereGeometry(0.1, 8, 8)), mats.beaconGlow);
+      orb.position.set(sideX, 1.52, sideZ);
+      group.add(shaft, dial, orb);
+      spinners.push({ obj: dial, speed: 0.45, axis: 'y' });
+    } else {
+      // Broken ivy pillar with trailing hanging vine strip
+      const p1 = new THREE.Mesh(trackG(new THREE.CylinderGeometry(0.24, 0.3, 1.8, 8)), mats.materials.travertine);
+      p1.position.set(sideX, 0.9, sideZ);
+      const vine = new THREE.Mesh(trackG(new THREE.BoxGeometry(0.18, 1.15, 0.06)), mats.foliage);
+      vine.position.set(sideX, 0.55, sideZ + (sideZ > 0 ? 0.26 : -0.26));
+      group.add(p1, vine);
+    }
+  } else if (zoneIdx === 1) {
+    // Zone 1 (Amber Foundry / Terracotta): brass braziers, clay amphora clusters, awnings
+    const awningMat = trackM(
+      new THREE.MeshStandardMaterial({
+        color: location.shaderMode === 'aurora' ? 0x3b8ea5 : location.shaderMode === 'ember' ? 0xb83b24 : 0xd96b38,
+        roughness: 0.85,
+        side: THREE.DoubleSide,
+      }),
+    );
+    if (variant === 0) {
+      // Brass fire brazier bowl with warm glowing spherical ember glow
+      const stand = new THREE.Mesh(trackG(new THREE.CylinderGeometry(0.14, 0.24, 0.9, 8)), mats.materials.steel);
+      stand.position.set(sideX, 0.45, sideZ);
+      const bowl = new THREE.Mesh(trackG(new THREE.CylinderGeometry(0.38, 0.16, 0.28, 10)), mats.materials.copper);
+      bowl.position.set(sideX, 0.98, sideZ);
+      const flame = new THREE.Mesh(trackG(new THREE.SphereGeometry(0.18, 8, 8)), mats.beaconGlow);
+      flame.position.set(sideX, 1.24, sideZ);
+      group.add(stand, bowl, flame);
+      floaters.push({ obj: flame, baseY: 1.24, amp: 0.06, speed: 4.5, phase: idx });
+    } else if (variant === 1) {
+      // Terracotta amphora jar cluster
+      const jar1 = new THREE.Mesh(trackG(new THREE.CylinderGeometry(0.16, 0.24, 0.68, 10)), mats.materials.terracotta);
+      jar1.position.set(sideX, 0.34, sideZ);
+      const jar2 = new THREE.Mesh(trackG(new THREE.CylinderGeometry(0.12, 0.18, 0.48, 8)), mats.materials.terracotta);
+      jar2.position.set(sideX * 0.78, 0.24, sideZ + 0.36 * (sideZ > 0 ? -1 : 1));
+      const rim = new THREE.Mesh(trackG(new THREE.TorusGeometry(0.15, 0.03, 6, 12)), mats.brass);
+      rim.rotation.x = Math.PI * 0.5;
+      rim.position.set(sideX, 0.68, sideZ);
+      group.add(jar1, jar2, rim);
+    } else {
+      // Slatted terracotta awning canopy on timber post
+      const postA = new THREE.Mesh(trackG(new THREE.CylinderGeometry(0.06, 0.07, 2.1, 6)), mats.materials.timber);
+      postA.position.set(sideX, 1.05, sideZ);
+      const canopy = new THREE.Mesh(trackG(new THREE.BoxGeometry(1.15, 0.08, 0.95)), awningMat);
+      canopy.position.set(sideX, 2.12, sideZ);
+      canopy.rotation.z = sideX > 0 ? -0.18 : 0.18;
+      group.add(postA, canopy);
+    }
+  } else if (zoneIdx === 2) {
+    // Zone 2 (Cloud Spire): spinning copper windmills, surveyor masts, pennants
+    if (variant === 0) {
+      const mast = new THREE.Mesh(trackG(new THREE.CylinderGeometry(0.08, 0.14, 2.6, 8)), mats.materials.steel);
+      mast.position.set(sideX, 1.3, sideZ);
+      const rotor = new THREE.Group();
+      rotor.position.set(sideX, 2.45, sideZ + (sideZ > 0 ? 0.16 : -0.16));
+      const bladeGeo = trackG(new THREE.BoxGeometry(0.14, 1.55, 0.03));
+      const b1 = new THREE.Mesh(bladeGeo, mats.materials.copper);
+      const b2 = new THREE.Mesh(bladeGeo, mats.materials.copper);
+      b2.rotation.z = Math.PI * 0.5;
+      const hub = new THREE.Mesh(trackG(new THREE.SphereGeometry(0.14, 8, 8)), mats.brass);
+      rotor.add(b1, b2, hub);
+      group.add(mast, rotor);
+      spinners.push({ obj: rotor, speed: 2.2 + (idx % 3) * 0.5, axis: 'z' });
+    } else if (variant === 1) {
+      const leg = new THREE.Mesh(trackG(new THREE.CylinderGeometry(0.07, 0.14, 1.4, 6)), mats.materials.steel);
+      leg.position.set(sideX, 0.7, sideZ);
+      const scope = new THREE.Mesh(trackG(new THREE.CylinderGeometry(0.09, 0.12, 0.9, 10)), mats.brass);
+      scope.rotation.x = Math.PI * 0.42;
+      scope.position.set(sideX, 1.48, sideZ);
+      const lens = new THREE.Mesh(trackG(new THREE.CircleGeometry(0.085, 10)), mats.beaconGlow);
+      lens.position.set(sideX, 1.58, sideZ - 0.44);
+      lens.rotation.y = Math.PI;
+      group.add(leg, scope, lens);
+    } else {
+      const pole = new THREE.Mesh(trackG(new THREE.CylinderGeometry(0.05, 0.07, 2.9, 6)), mats.brass);
+      pole.position.set(sideX, 1.45, sideZ);
+      const sock = new THREE.Mesh(trackG(new THREE.BoxGeometry(0.95, 0.36, 0.06)), mats.fabricRed);
+      sock.position.set(sideX + 0.48, 2.68, sideZ);
+      pennants.push(sock);
+      group.add(pole, sock);
+    }
+  } else {
+    // Zone 3 (Solar Zenith): clean marble colonnades & golden halo pedestals (NO spiky crystals!)
+    if (variant === 0) {
+      const plinth = new THREE.Mesh(trackG(new THREE.BoxGeometry(0.72, 0.45, 0.72)), mats.materials.marble);
+      plinth.position.set(sideX, 0.22, sideZ);
+      const lantern = new THREE.Mesh(trackG(new THREE.SphereGeometry(0.24, 10, 10)), mats.beaconGlow);
+      lantern.position.set(sideX, 1.25, sideZ);
+      group.add(plinth, lantern);
+      floaters.push({ obj: lantern, baseY: 1.25, amp: 0.18, speed: 1.8, phase: idx * 0.9 });
+    } else {
+      const col = new THREE.Mesh(trackG(new THREE.CylinderGeometry(0.22, 0.28, 2.7, 10)), mats.materials.marble);
+      col.position.set(sideX, 1.35, sideZ);
+      const halo = new THREE.Mesh(trackG(new THREE.TorusGeometry(0.42, 0.045, 8, 18)), mats.brass);
+      halo.position.set(sideX, 3.15, sideZ);
+      group.add(col, halo);
+      spinners.push({ obj: halo, speed: 0.65, axis: 'y' });
+    }
   }
 }
 
@@ -849,6 +926,7 @@ export function buildWorld(
   mats: MaterialLibrary,
   isSoftwareGl: boolean,
   location: LocationDef,
+  isMobile = false,
 ): WorldVisuals {
   mats.setLocationTheme(location.shaderMode);
 
@@ -857,6 +935,7 @@ export function buildWorld(
 
   const disposableGeos: THREE.BufferGeometry[] = [];
   const disposableMats: THREE.Material[] = [];
+  const matCache = new Map<string, THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial>();
 
   const sky = createSkyDome(location.shaderMode);
   worldGroup.add(sky.mesh);
@@ -866,6 +945,17 @@ export function buildWorld(
 
   const platformVisuals = new Map<string, PlatformVisual>();
   const pennants: THREE.Mesh[] = [];
+  const spinners: { obj: THREE.Object3D; speed: number; axis: 'x' | 'y' | 'z' }[] = [];
+  const floaters: { obj: THREE.Object3D; baseY: number; amp: number; speed: number; phase: number }[] = [];
+  const skyRings: { obj: THREE.Object3D; speed: number; bobPhase: number }[] = [];
+  const trackG = <T extends THREE.BufferGeometry>(g: T): T => {
+    disposableGeos.push(g);
+    return g;
+  };
+  const trackM = <T extends THREE.Material>(m: T): T => {
+    disposableMats.push(m);
+    return m;
+  };
   const course = location.platforms;
 
   for (let i = 0; i < course.length; i++) {
@@ -893,8 +983,7 @@ export function buildWorld(
       hub.receiveShadow = true;
       solidGroup.add(hub);
 
-      const armMat = makeScaledMaterial(mats.materials[def.material], r.length, r.width);
-      disposableMats.push(armMat);
+      const armMat = makeScaledMaterial(mats.materials[def.material], r.length, r.width, undefined, matCache);
       const arm1Geo = new THREE.BoxGeometry(r.length, r.height, r.width);
       disposableGeos.push(arm1Geo);
       const arm1 = new THREE.Mesh(arm1Geo, armMat);
@@ -964,8 +1053,8 @@ export function buildWorld(
         def.w,
         def.d,
         def.colorTint,
+        matCache,
       );
-      disposableMats.push(mat);
 
       const deckGeo = new THREE.BoxGeometry(def.w, def.h, def.d);
       disposableGeos.push(deckGeo);
@@ -993,14 +1082,15 @@ export function buildWorld(
 
       // Composite silhouette upgrades per platform kind
       if (def.kind === 'island' || def.kind === 'checkpoint' || def.kind === 'summit') {
-        // Multi-tiered rocky crag cluster instead of a single sharp gray cone
-        const baseR = Math.min(def.w, def.d) * 0.56;
+        // Multi-tiered rocky crag cluster tucked neatly underneath the slab
+        const baseR = Math.min(Math.min(def.w, def.d) * 0.42, 5.8);
+        const mainH = Math.min(def.h * 0.85, baseR * 0.9);
         const mainRock = new THREE.Mesh(
           new THREE.DodecahedronGeometry(baseR, 0),
           mats.rockUnder,
         );
-        mainRock.scale.set(1.06, (def.h * 0.95) / Math.max(1, baseR), 1.02);
-        mainRock.position.y = -def.h - def.h * 0.25;
+        mainRock.scale.set(1.02, mainH / Math.max(1, baseR), 1.0);
+        mainRock.position.y = -def.h - mainH * 0.52;
         mainRock.rotation.y = i * 0.9;
         solidGroup.add(mainRock);
 
@@ -1010,18 +1100,19 @@ export function buildWorld(
         const rockAngles = [0.4, 2.2, 4.1, 5.4];
         for (let rIdx = 0; rIdx < 3; rIdx++) {
           const ra = rockAngles[rIdx] + i * 0.5;
-          const subR = baseR * (0.48 + (rIdx % 2) * 0.14);
+          const subR = baseR * (0.4 + (rIdx % 2) * 0.12);
+          const subScaleY = 0.85 + (rIdx % 2) * 0.25;
           const subRock = new THREE.Mesh(
             new THREE.DodecahedronGeometry(subR, 0),
             mats.rockUnder,
           );
-          subRock.scale.set(0.95, 1.35 + (rIdx % 2) * 0.35, 0.95);
+          subRock.scale.set(0.92, subScaleY, 0.92);
           subRock.position.set(
-            Math.cos(ra) * baseR * 0.45,
-            -def.h - def.h * (0.35 + rIdx * 0.16),
-            Math.sin(ra) * baseR * 0.45,
+            Math.cos(ra) * baseR * 0.48,
+            -def.h - subR * subScaleY * 1.1 - rIdx * 0.35,
+            Math.sin(ra) * baseR * 0.48,
           );
-          subRock.rotation.set(rIdx * 0.25, ra, rIdx * 0.18);
+          subRock.rotation.set(rIdx * 0.22, ra, rIdx * 0.16);
           solidGroup.add(subRock);
         }
 
@@ -1128,6 +1219,98 @@ export function buildWorld(
           worldGroup.add(guide);
           vis.guideLine = guide;
         }
+      } else if (def.kind === 'boost') {
+        // High-visibility directional speed boost pad with glowing chevron bars
+        const bMat = trackM(
+          new THREE.MeshStandardMaterial({
+            color: 0xffd86e,
+            emissive: 0xe89b1e,
+            emissiveIntensity: 0.9,
+            roughness: 0.25,
+            metalness: 0.45,
+          }),
+        );
+        vis.boostMat = bMat;
+        const border = new THREE.Mesh(
+          trackG(new THREE.BoxGeometry(def.w + 0.14, 0.16, def.d + 0.14)),
+          mats.brass,
+        );
+        border.position.y = -0.05;
+        solidGroup.add(border);
+        const chevGeo = trackG(new THREE.BoxGeometry(def.w * 0.52, 0.08, 0.55));
+        for (let k = -1; k <= 1; k++) {
+          const ch = new THREE.Mesh(chevGeo, bMat);
+          ch.position.set(0, 0.05, k * (def.d * 0.24));
+          solidGroup.add(ch);
+        }
+        midGroup.add(border.clone());
+      } else if (def.kind === 'wind' && def.wind) {
+        // Rising translucent cyan wind updraft column (no crystals, ultra-light!)
+        const w = def.wind;
+        if (vis.mesh) vis.mesh.visible = false;
+        const baseRing = new THREE.Mesh(
+          trackG(new THREE.TorusGeometry(w.radius * 0.85, 0.12, 8, 28)),
+          trackM(new THREE.MeshBasicMaterial({ color: 0x73e2f5, transparent: true, opacity: 0.65 })),
+        );
+        baseRing.rotation.x = Math.PI * 0.5;
+        baseRing.position.y = 0.12;
+        solidGroup.add(baseRing);
+        midGroup.add(baseRing.clone());
+
+        const windRings: THREE.Mesh[] = [];
+        const rGeo = trackG(new THREE.TorusGeometry(w.radius * 0.72, 0.07, 6, 22));
+        const rMat = trackM(
+          new THREE.MeshBasicMaterial({
+            color: 0xb8f5ff,
+            transparent: true,
+            opacity: 0.48,
+            depthWrite: false,
+          }),
+        );
+        for (let k = 0; k < 4; k++) {
+          const wr = new THREE.Mesh(rGeo, rMat);
+          wr.rotation.x = Math.PI * 0.5;
+          wr.position.y = (k / 4) * w.height;
+          solidGroup.add(wr);
+          windRings.push(wr);
+        }
+        vis.windRings = windRings;
+      } else if (def.kind === 'ring_gate' && def.ringGate) {
+        // Mid-air Sky Dash Boost Ring Gate!
+        const rg = def.ringGate;
+        if (vis.mesh) vis.mesh.visible = false;
+        const hoop = new THREE.Mesh(
+          trackG(new THREE.TorusGeometry(rg.radius, 0.22, 10, 32)),
+          mats.brass,
+        );
+        const innerGlow = new THREE.Mesh(
+          trackG(new THREE.TorusGeometry(rg.radius - 0.24, 0.09, 8, 28)),
+          trackM(new THREE.MeshBasicMaterial({ color: 0x73e2f5, transparent: true, opacity: 0.85 })),
+        );
+        hoop.add(innerGlow);
+        solidGroup.add(hoop);
+        midGroup.add(hoop.clone());
+        vis.ringGateMesh = hoop;
+      } else if (def.kind === 'blink') {
+        // Phase/Blink platform with crisp glowing edge trim & ghost silhouette when gone
+        const rimMat = trackM(
+          new THREE.MeshBasicMaterial({ color: 0x73e2f5, transparent: true, opacity: 0.82 }),
+        );
+        const rim = new THREE.Mesh(
+          trackG(new THREE.BoxGeometry(def.w + 0.16, 0.14, def.d + 0.16)),
+          rimMat,
+        );
+        rim.position.y = -def.h * 0.5;
+        solidGroup.add(rim);
+        midGroup.add(rim.clone());
+
+        const ghost = new THREE.Mesh(deckGeo, mats.crumbleGhost);
+        ghost.position.y = -def.h * 0.5;
+        ghost.visible = false;
+        ghost.frustumCulled = false;
+        group.add(ghost);
+        vis.ghostMesh = ghost;
+        vis.blinkDefaultMat = vis.mesh?.material as THREE.Material | undefined;
       } else if (def.kind === 'crumble') {
         // Warning copper band around edge so player instantly reads crumble slabs!
         const band = new THREE.Mesh(
@@ -1150,45 +1333,657 @@ export function buildWorld(
         ghost.frustumCulled = false;
         group.add(ghost);
         vis.ghostMesh = ghost;
+      } else if (def.kind === 'conveyor' && def.conveyor) {
+        // EMBER SPIRE EXCLUSIVE: Industrial Steel Conveyor Belt with animated glowing orange tread bars!
+        const cv = def.conveyor;
+        const alongX = Math.abs(cv.dirX) > Math.abs(cv.dirZ);
+        const sideRailMat = mats.materials.copper;
+        const railGeo = trackG(new THREE.BoxGeometry(alongX ? def.w + 0.12 : 0.34, 0.32, alongX ? 0.34 : def.d + 0.12));
+        const rL = new THREE.Mesh(railGeo, sideRailMat);
+        rL.position.set(alongX ? 0 : -def.w * 0.5, 0.05, alongX ? -def.d * 0.5 : 0);
+        const rR = rL.clone();
+        rR.position.set(alongX ? 0 : def.w * 0.5, 0.05, alongX ? def.d * 0.5 : 0);
+        solidGroup.add(rL, rR);
+        midGroup.add(rL.clone(), rR.clone());
+
+        const barMat = trackM(
+          new THREE.MeshBasicMaterial({ color: 0xff8a2b, transparent: true, opacity: 0.9 }),
+        );
+        const barGeo = trackG(new THREE.BoxGeometry(alongX ? 0.52 : def.w * 0.72, 0.09, alongX ? def.d * 0.72 : 0.52));
+        const bars: THREE.Mesh[] = [];
+        for (let k = 0; k < 4; k++) {
+          const bar = new THREE.Mesh(barGeo, barMat);
+          bar.position.y = 0.06;
+          solidGroup.add(bar);
+          bars.push(bar);
+        }
+        vis.conveyorBars = bars;
+      } else if (def.kind === 'geyser' && def.geyser) {
+        // EMBER SPIRE EXCLUSIVE: Erupting Volcanic Steam/Lava Vent Crater!
+        const g = def.geyser;
+        if (vis.mesh) vis.mesh.visible = false;
+        const rim = new THREE.Mesh(
+          trackG(new THREE.TorusGeometry(g.radius * 0.78, 0.36, 10, 24)),
+          mats.materials.obsidian,
+        );
+        rim.rotation.x = Math.PI * 0.5;
+        rim.position.y = 0.14;
+        const coreMat = trackM(
+          new THREE.MeshBasicMaterial({ color: 0xff6b2b, transparent: true, opacity: 0.85 }),
+        );
+        const core = new THREE.Mesh(
+          trackG(new THREE.CylinderGeometry(g.radius * 0.65, g.radius * 0.65, 0.22, 18)),
+          coreMat,
+        );
+        core.position.y = 0.06;
+        const colMat = trackM(
+          new THREE.MeshBasicMaterial({
+            color: 0xff9a44,
+            transparent: true,
+            opacity: 0.58,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+          }),
+        );
+        const col = new THREE.Mesh(
+          trackG(new THREE.CylinderGeometry(g.radius * 0.62, g.radius * 0.42, g.height, 14, 1, true)),
+          colMat,
+        );
+        col.position.y = g.height * 0.5;
+        col.visible = false;
+        solidGroup.add(rim, core, col);
+        midGroup.add(rim.clone());
+        vis.geyserColumn = col;
+        vis.geyserCoreMat = coreMat;
+      } else if (def.kind === 'ice') {
+        // FROST SANCTUM: Rich deep fjord teal-blue ice deck with crisp cyan border (zero white glare!)
+        const iceMat = trackM(
+          new THREE.MeshStandardMaterial({
+            color: 0x1b638a,
+            emissive: 0x082f49,
+            emissiveIntensity: 0.32,
+            roughness: 0.18,
+            metalness: 0.28,
+          }),
+        );
+        if (vis.mesh) vis.mesh.material = iceMat;
+        const trimMat = trackM(
+          new THREE.MeshStandardMaterial({
+            color: 0x38bdf8,
+            emissive: 0x0284c7,
+            emissiveIntensity: 0.35,
+            roughness: 0.24,
+            metalness: 0.35,
+          }),
+        );
+        const trim = new THREE.Mesh(
+          trackG(new THREE.BoxGeometry(def.w + 0.26, 0.2, def.d + 0.26)),
+          trimMat,
+        );
+        trim.position.y = -0.14;
+        solidGroup.add(trim);
+        midGroup.add(trim.clone());
+      } else if (def.kind === 'seesaw' && def.seesaw) {
+        // FROST SANCTUM: Dynamic Tilting Twilight-Slate Balance Seesaw Bridge with brass trim!
+        if (vis.mesh) vis.mesh.visible = false;
+        const fulcrum = new THREE.Mesh(
+          trackG(new THREE.CylinderGeometry(0.45, 0.45, def.seesaw.axis === 'x' ? def.d + 0.6 : def.w + 0.6, 14)),
+          mats.brass,
+        );
+        fulcrum.rotation.x = def.seesaw.axis === 'x' ? Math.PI * 0.5 : 0;
+        fulcrum.rotation.z = def.seesaw.axis === 'z' ? Math.PI * 0.5 : 0;
+        fulcrum.position.y = -def.h * 0.85;
+        solidGroup.add(fulcrum);
+
+        const sGroup = new THREE.Group();
+        const plankMat = trackM(
+          new THREE.MeshStandardMaterial({
+            color: 0x2c4a6b,
+            emissive: 0x0f253d,
+            emissiveIntensity: 0.25,
+            roughness: 0.36,
+            metalness: 0.42,
+          }),
+        );
+        const plank = new THREE.Mesh(deckGeo, plankMat);
+        plank.position.y = -def.h * 0.5;
+        plank.receiveShadow = true;
+        plank.castShadow = true;
+        const railEdge = new THREE.Mesh(
+          trackG(new THREE.BoxGeometry(def.w + 0.16, 0.18, def.d + 0.16)),
+          mats.brass,
+        );
+        railEdge.position.y = -def.h * 0.5;
+        sGroup.add(plank, railEdge);
+        solidGroup.add(sGroup);
+        midGroup.add(plank.clone());
+        vis.seesawGroup = sGroup;
+      } else if (def.kind === 'gust' && def.gust) {
+        // FROST SANCTUM EXCLUSIVE: Horizontal Blizzard Crosswind Gust Corridor!
+        const gt = def.gust;
+        if (vis.mesh) vis.mesh.visible = false;
+        const ribbonGeo = trackG(new THREE.BoxGeometry(2.8, 0.14, 0.14));
+        const ribbonMat = trackM(
+          new THREE.MeshBasicMaterial({
+            color: 0xe0f2fe,
+            transparent: true,
+            opacity: 0.72,
+            depthWrite: false,
+          }),
+        );
+        const yaw = Math.atan2(gt.dirX, gt.dirZ) + Math.PI * 0.5;
+        const ribbons: THREE.Mesh[] = [];
+        for (let k = 0; k < 5; k++) {
+          const rb = new THREE.Mesh(ribbonGeo, ribbonMat);
+          rb.rotation.y = yaw;
+          rb.position.y = 0.8 + (k % 3) * 1.15;
+          solidGroup.add(rb);
+          ribbons.push(rb);
+        }
+        vis.gustRibbons = ribbons;
       }
 
       if (def.kind === 'checkpoint') {
+        // Real Animated Multi-Part Checkpoint Beacon!
         const ring = new THREE.Mesh(
-          new THREE.TorusGeometry(2.1, 0.11, 10, 32),
+          trackG(new THREE.TorusGeometry(2.35, 0.12, 10, 32)),
           mats.checkpointIdle,
         );
         ring.rotation.x = Math.PI * 0.5;
         ring.position.y = 0.08;
-        const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.45, 0), mats.checkpointIdle);
-        orb.position.set(-def.w * 0.34, 2.2, -def.d * 0.34);
-        const stand = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, 1.8, 10), mats.brass);
-        stand.position.set(-def.w * 0.34, 0.9, -def.d * 0.34);
+
+        // Counter-rotating elevated energy halo ring
+        const ringOuter = new THREE.Mesh(
+          trackG(new THREE.TorusGeometry(2.65, 0.075, 8, 36)),
+          mats.checkpointIdle,
+        );
+        ringOuter.position.y = 1.45;
+        ringOuter.rotation.x = Math.PI * 0.5;
+
+        // Expanding ground shockwave pulse ring
+        const pulseMat = trackM(
+          new THREE.MeshBasicMaterial({
+            color: 0x73e2f5,
+            transparent: true,
+            opacity: 0.55,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          }),
+        );
+        const pulseRing = new THREE.Mesh(
+          trackG(new THREE.RingGeometry(1.75, 2.15, 32)),
+          pulseMat,
+        );
+        pulseRing.rotation.x = -Math.PI * 0.5;
+        pulseRing.position.y = 0.06;
+
+        // Slender vertical light pillar on the corner pedestal (keeps center player view clear!)
+        const beamMat = trackM(
+          new THREE.MeshBasicMaterial({
+            color: 0x73e2f5,
+            transparent: true,
+            opacity: 0.1,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          }),
+        );
+        const beam = new THREE.Mesh(
+          trackG(new THREE.CylinderGeometry(0.24, 0.44, 12, 12, 1, true)),
+          beamMat,
+        );
+        beam.position.set(-def.w * 0.34, 6.6, -def.d * 0.34);
+
+        // Smooth glowing sphere beacon core on sculpted brass pedestal (NO crystal!)
+        const orb = new THREE.Mesh(
+          trackG(new THREE.SphereGeometry(0.46, 16, 12)),
+          mats.checkpointIdle,
+        );
+        orb.position.set(-def.w * 0.34, 2.35, -def.d * 0.34);
+        const stand = new THREE.Mesh(
+          trackG(new THREE.CylinderGeometry(0.18, 0.3, 1.85, 12)),
+          mats.brass,
+        );
+        stand.position.set(-def.w * 0.34, 0.92, -def.d * 0.34);
+
         vis.beaconOrb = orb;
         vis.beaconRing = ring;
-        solidGroup.add(ring, stand, orb);
+        vis.beaconRingOuter = ringOuter;
+        vis.beaconPulseRing = pulseRing;
+        vis.beaconPulseMat = pulseMat;
+        vis.beaconBeam = beam;
+        vis.beaconBeamMat = beamMat;
+        solidGroup.add(ring, ringOuter, pulseRing, beam, stand, orb);
         midGroup.add(orb.clone());
       }
 
       if (def.decor) {
-        addDecor(solidGroup, def, mats, pennants, vis);
-        // Keep the towering golden summit beacon beam ALWAYS visible across all LOD tiers!
+        addDecor(solidGroup, def, mats, pennants, vis, location.shaderMode);
+        // Subtle distant golden summit spire beam visible from below (aligned to back edge!)
         if (def.decor === 'astrolabe') {
           const farBeam = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.45, 0.9, 65, 10, 1, true),
-            new THREE.MeshBasicMaterial({
-              color: 0xffd578,
-              transparent: true,
-              opacity: 0.24,
-              side: THREE.DoubleSide,
-              depthWrite: false,
-            }),
+            trackG(new THREE.CylinderGeometry(0.22, 0.42, 52, 10, 1, true)),
+            trackM(
+              new THREE.MeshBasicMaterial({
+                color: 0xffd578,
+                transparent: true,
+                opacity: 0.14,
+                side: THREE.DoubleSide,
+                depthWrite: false,
+              }),
+            ),
           );
-          farBeam.position.y = 36;
+          farBeam.position.set(0, 30, -def.d * 0.36);
           farBeam.frustumCulled = false;
           midGroup.add(farBeam);
           lowGroup.add(farBeam.clone());
         }
       }
+
+      // Optional spinning sweeper obstacle bar mounted on wide decks
+      if (def.sweeper) {
+        const sw = def.sweeper;
+        const swGroup = new THREE.Group();
+        swGroup.position.y = sw.height;
+        const hub = new THREE.Mesh(
+          trackG(new THREE.CylinderGeometry(0.45, 0.55, sw.height + 0.35, 12)),
+          mats.brass,
+        );
+        hub.position.y = -sw.height * 0.4;
+        const barMat = trackM(
+          new THREE.MeshStandardMaterial({
+            color: 0xe64a3b,
+            emissive: 0x6b140d,
+            emissiveIntensity: 0.45,
+            roughness: 0.35,
+            metalness: 0.4,
+          }),
+        );
+        const bar = new THREE.Mesh(
+          trackG(new THREE.BoxGeometry(sw.length, 0.36, 0.42)),
+          barMat,
+        );
+        bar.castShadow = true;
+        swGroup.add(hub, bar);
+        solidGroup.add(swGroup);
+        vis.sweeperGroup = swGroup;
+      }
+
+      // EMBER SPIRE EXCLUSIVE: Overhead Swinging Iron Forge Pendulum Hammer!
+      if (def.pendulum) {
+        const pd = def.pendulum;
+        const frameGroup = new THREE.Group();
+        const postGeo = trackG(new THREE.BoxGeometry(0.65, pd.height + 0.5, 0.65));
+        const pSpan = pd.axis === 'x' ? def.w * 0.48 : def.d * 0.48;
+        const p1 = new THREE.Mesh(postGeo, mats.materials.steel);
+        p1.position.set(pd.axis === 'x' ? -pSpan : 0, pd.height * 0.5, pd.axis === 'z' ? -pSpan : 0);
+        const p2 = p1.clone();
+        p2.position.set(pd.axis === 'x' ? pSpan : 0, pd.height * 0.5, pd.axis === 'z' ? pSpan : 0);
+        const beam = new THREE.Mesh(
+          trackG(new THREE.BoxGeometry(pd.axis === 'x' ? pSpan * 2 + 1.0 : 0.8, 0.65, pd.axis === 'z' ? pSpan * 2 + 1.0 : 0.8)),
+          mats.materials.steel,
+        );
+        beam.position.y = pd.height;
+        frameGroup.add(p1, p2, beam);
+        solidGroup.add(frameGroup);
+
+        const pivot = new THREE.Group();
+        pivot.position.set(0, pd.height, 0);
+        const rod = new THREE.Mesh(
+          trackG(new THREE.CylinderGeometry(0.14, 0.14, pd.length, 8)),
+          mats.materials.copper,
+        );
+        rod.position.y = -pd.length * 0.5;
+        const hammerMat = trackM(
+          new THREE.MeshStandardMaterial({
+            color: 0xff5a1f,
+            emissive: 0x9a2a08,
+            emissiveIntensity: 0.72,
+            roughness: 0.3,
+            metalness: 0.68,
+          }),
+        );
+        const bob = new THREE.Mesh(
+          trackG(new THREE.SphereGeometry(pd.radius, 14, 12)),
+          hammerMat,
+        );
+        bob.position.y = -pd.length;
+        bob.castShadow = true;
+        pivot.add(rod, bob);
+        solidGroup.add(pivot);
+        vis.pendulumPivot = pivot;
+      }
+
+      // INSIDE / LITTLE NIGHTMARES: Sweeping Watcher Eye Searchlight Watchtower
+      if (def.searchlight) {
+        const sl = def.searchlight;
+        const towerIronMat = trackM(
+          new THREE.MeshStandardMaterial({
+            color: 0x1e2228,
+            roughness: 0.72,
+            metalness: 0.65,
+          }),
+        );
+        // Dark brutalist iron tripod/column base
+        const base = new THREE.Mesh(
+          trackG(new THREE.CylinderGeometry(0.45, 0.78, 0.75, 6)),
+          towerIronMat,
+        );
+        base.position.y = 0.375;
+        const mast = new THREE.Mesh(
+          trackG(new THREE.CylinderGeometry(0.18, 0.32, sl.towerHeight, 8)),
+          towerIronMat,
+        );
+        mast.position.y = sl.towerHeight * 0.5;
+        mast.castShadow = true;
+
+        // Rotating spotlight turret housing + volumetric cone pointing along local +Z
+        const slPivot = new THREE.Group();
+        slPivot.position.y = sl.towerHeight;
+
+        const hood = new THREE.Mesh(
+          trackG(new THREE.BoxGeometry(0.86, 0.72, 1.05)),
+          towerIronMat,
+        );
+        hood.position.set(0, 0, 0.08);
+        hood.castShadow = true;
+
+        const eyeMat = trackM(
+          new THREE.MeshStandardMaterial({
+            color: 0xfff3c4,
+            emissive: 0xffb347,
+            emissiveIntensity: 1.5,
+            roughness: 0.2,
+            metalness: 0.1,
+          }),
+        );
+        const eyeLens = new THREE.Mesh(
+          trackG(new THREE.SphereGeometry(0.28, 12, 10)),
+          eyeMat,
+        );
+        eyeLens.scale.set(1, 1, 0.55);
+        eyeLens.position.set(0, 0, 0.56);
+
+        // Volumetric cone radiating outward along +Z and sloped slightly downward onto deck
+        const coneLen = sl.range;
+        const coneRad = Math.tan(sl.halfAngle) * coneLen;
+        const coneMat = trackM(
+          new THREE.MeshBasicMaterial({
+            color: 0xffdf99,
+            transparent: true,
+            opacity: 0.19,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+          }),
+        );
+        const coneGeo = trackG(new THREE.ConeGeometry(coneRad, coneLen, 16, 1, true));
+        // Default ConeGeometry tip is at +Y, base at -Y -> shift so tip sits at pivot origin and extends along +Z
+        coneGeo.translate(0, -coneLen * 0.5, 0);
+        coneGeo.rotateX(-Math.PI * 0.5);
+        const cone = new THREE.Mesh(coneGeo, coneMat);
+        cone.position.set(0, -0.05, 0.45);
+        cone.rotation.x = Math.atan2(sl.towerHeight * 0.52, coneLen);
+
+        // Subtle sweeping ground ring halo on the deck
+        const groundHalo = new THREE.Mesh(
+          trackG(new THREE.RingGeometry(0.75, 1.02, 20)),
+          trackM(
+            new THREE.MeshBasicMaterial({
+              color: 0xffb347,
+              transparent: true,
+              opacity: 0.34,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+            }),
+          ),
+        );
+        groundHalo.rotation.x = -Math.PI * 0.5;
+        groundHalo.position.y = 0.04;
+
+        slPivot.add(hood, eyeLens, cone);
+        solidGroup.add(base, mast, groundHalo, slPivot);
+        vis.searchlightPivot = slPivot;
+        vis.searchlightConeMat = coneMat;
+        vis.searchlightEyeMat = eyeMat;
+      }
+
+      // INSIDE: Heavy Hydraulic Iron Piston Drop-Press
+      if (def.piston) {
+        const ps = def.piston;
+        const darkSteelMat = trackM(
+          new THREE.MeshStandardMaterial({
+            color: 0x262930,
+            roughness: 0.62,
+            metalness: 0.72,
+          }),
+        );
+        const gantryH = ps.liftHeight + 2.35;
+        const gx = ps.width * 0.5 + 0.36;
+        const gz = ps.depth * 0.5 + 0.36;
+        const colGeo = trackG(new THREE.BoxGeometry(0.38, gantryH, 0.38));
+        const corners: [number, number][] = [
+          [-gx, -gz],
+          [gx, -gz],
+          [-gx, gz],
+          [gx, gz],
+        ];
+        for (const [cx, cz] of corners) {
+          const col = new THREE.Mesh(colGeo, darkSteelMat);
+          col.position.set(cx, gantryH * 0.5, cz);
+          col.castShadow = true;
+          solidGroup.add(col);
+        }
+        // Overhead steel bridge cap
+        const cap = new THREE.Mesh(
+          trackG(new THREE.BoxGeometry(ps.width + 1.25, 0.58, ps.depth + 1.25)),
+          darkSteelMat,
+        );
+        cap.position.y = gantryH;
+        solidGroup.add(cap);
+
+        // Floor hazard footprint frame so players instantly see the crush zone
+        const padFrame = new THREE.Mesh(
+          trackG(new THREE.BoxGeometry(ps.width + 0.16, 0.05, ps.depth + 0.16)),
+          trackM(
+            new THREE.MeshBasicMaterial({
+              color: 0x3b2416,
+              transparent: true,
+              opacity: 0.65,
+            }),
+          ),
+        );
+        padFrame.position.y = 0.025;
+        solidGroup.add(padFrame);
+
+        // Moving piston ram head + hydraulic rod + glowing warning edge rim
+        const pHead = new THREE.Group();
+        pHead.position.y = ps.liftHeight;
+        const block = new THREE.Mesh(
+          trackG(new THREE.BoxGeometry(ps.width, 1.35, ps.depth)),
+          darkSteelMat,
+        );
+        block.position.y = 0.675;
+        block.castShadow = true;
+
+        const edgeMat = trackM(
+          new THREE.MeshStandardMaterial({
+            color: 0xff8c2b,
+            emissive: 0xd9480f,
+            emissiveIntensity: 0.55,
+            roughness: 0.35,
+            metalness: 0.5,
+          }),
+        );
+        const edgeRim = new THREE.Mesh(
+          trackG(new THREE.BoxGeometry(ps.width + 0.1, 0.22, ps.depth + 0.1)),
+          edgeMat,
+        );
+        edgeRim.position.y = 0.14;
+
+        const rod = new THREE.Mesh(
+          trackG(new THREE.CylinderGeometry(0.32, 0.32, ps.liftHeight + 1.4, 10)),
+          mats.materials.steel,
+        );
+        rod.position.y = 1.35 + (ps.liftHeight + 1.4) * 0.5;
+
+        pHead.add(block, edgeRim, rod);
+        solidGroup.add(pHead);
+        vis.pistonHead = pHead;
+        vis.pistonEdgeMat = edgeMat;
+      }
+
+      // INSIDE: Low Sonic Shockwave Pulse Ring Generator
+      if (def.shockwave) {
+        const coreBase = new THREE.Mesh(
+          trackG(new THREE.CylinderGeometry(0.68, 0.92, 0.42, 16)),
+          trackM(
+            new THREE.MeshStandardMaterial({
+              color: 0x20252c,
+              roughness: 0.5,
+              metalness: 0.78,
+            }),
+          ),
+        );
+        coreBase.position.y = 0.21;
+        const coreGlow = new THREE.Mesh(
+          trackG(new THREE.SphereGeometry(0.36, 12, 10)),
+          trackM(
+            new THREE.MeshStandardMaterial({
+              color: 0xff6b57,
+              emissive: 0xe63946,
+              emissiveIntensity: 1.4,
+              roughness: 0.2,
+            }),
+          ),
+        );
+        coreGlow.position.y = 0.46;
+
+        const ringMat = trackM(
+          new THREE.MeshBasicMaterial({
+            color: 0xff6b57,
+            transparent: true,
+            opacity: 0.85,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+          }),
+        );
+        const shockRing = new THREE.Mesh(
+          trackG(new THREE.TorusGeometry(1, 0.14, 8, 32)),
+          ringMat,
+        );
+        shockRing.rotation.x = Math.PI * 0.5;
+        shockRing.position.y = 0.34;
+        shockRing.visible = false;
+
+        solidGroup.add(coreBase, coreGlow, shockRing);
+        vis.shockwaveRing = shockRing;
+        vis.shockwaveMat = ringMat;
+      }
+
+      // LITTLE NIGHTMARES: Swaying Iron Shepherd-Hook Lantern Cage
+      if (def.lanternCage) {
+        const lc = def.lanternCage;
+        const ironMat = trackM(
+          new THREE.MeshStandardMaterial({
+            color: 0x1b1e23,
+            roughness: 0.78,
+            metalness: 0.65,
+          }),
+        );
+        const cornerX = def.w * 0.43;
+        const cornerZ = -def.d * 0.43;
+        const pole = new THREE.Mesh(
+          trackG(new THREE.CylinderGeometry(0.08, 0.13, lc.height, 6)),
+          ironMat,
+        );
+        pole.position.set(cornerX, lc.height * 0.5, cornerZ);
+        const arm = new THREE.Mesh(
+          trackG(new THREE.BoxGeometry(1.7, 0.12, 0.12)),
+          ironMat,
+        );
+        arm.position.set(cornerX - 0.78, lc.height, cornerZ);
+
+        // Hanging swinging cage pivot
+        const cagePivot = new THREE.Group();
+        cagePivot.position.set(cornerX - 1.55, lc.height, cornerZ);
+
+        const chainLen = 2.1;
+        const chain = new THREE.Mesh(
+          trackG(new THREE.CylinderGeometry(0.03, 0.03, chainLen, 5)),
+          ironMat,
+        );
+        chain.position.y = -chainLen * 0.5;
+
+        const cageCapTop = new THREE.Mesh(
+          trackG(new THREE.CylinderGeometry(0.22, 0.44, 0.24, 6)),
+          ironMat,
+        );
+        cageCapTop.position.y = -chainLen;
+        const cageCapBot = new THREE.Mesh(
+          trackG(new THREE.CylinderGeometry(0.42, 0.2, 0.22, 6)),
+          ironMat,
+        );
+        cageCapBot.position.y = -chainLen - 0.88;
+
+        const barGeo = trackG(new THREE.CylinderGeometry(0.025, 0.025, 0.82, 4));
+        for (let b = 0; b < 4; b++) {
+          const ang = (b / 4) * Math.PI * 2 + Math.PI * 0.25;
+          const bar = new THREE.Mesh(barGeo, ironMat);
+          bar.position.set(Math.cos(ang) * 0.32, -chainLen - 0.44, Math.sin(ang) * 0.32);
+          cagePivot.add(bar);
+        }
+
+        const flameCore = new THREE.Mesh(
+          trackG(new THREE.SphereGeometry(0.22, 10, 8)),
+          trackM(
+            new THREE.MeshBasicMaterial({
+              color: 0xffc66b,
+            }),
+          ),
+        );
+        flameCore.position.y = -chainLen - 0.46;
+
+        const warmGlow = new THREE.Mesh(
+          trackG(new THREE.SphereGeometry(0.62, 10, 8)),
+          trackM(
+            new THREE.MeshBasicMaterial({
+              color: 0xff9e3d,
+              transparent: true,
+              opacity: 0.22,
+              depthWrite: false,
+              blending: THREE.AdditiveBlending,
+            }),
+          ),
+        );
+        warmGlow.position.y = -chainLen - 0.46;
+
+        cagePivot.add(chain, cageCapTop, cageCapBot, flameCore, warmGlow);
+        solidGroup.add(pole, arm, cagePivot);
+        vis.lanternCagePivot = cagePivot;
+      }
+
+      // Add unmistakable stage-distinct architecture & props after each checkpoint
+      const zoneIdx =
+        def.y < location.zones[0].maxY
+          ? 0
+          : def.y < location.zones[1].maxY
+            ? 1
+            : def.y < location.zones[2].maxY
+              ? 2
+              : 3;
+      addStageDistinctProps(
+        solidGroup,
+        def,
+        i,
+        zoneIdx,
+        mats,
+        location,
+        spinners,
+        floaters,
+        pennants,
+        trackG,
+        trackM,
+      );
     }
 
     // Landmark islands (start arch, checkpoints, summit) stay at higher detail longer
@@ -1299,49 +2094,207 @@ export function buildWorld(
   if (cloudMesh.instanceColor) cloudMesh.instanceColor.needsUpdate = true;
   worldGroup.add(cloudMesh);
 
-  // Distant floating rocky archipelagos (kept off center sightline!)
-  const spireGeo = new THREE.DodecahedronGeometry(9.5, 0);
-  disposableGeos.push(spireGeo);
-  const spireCount = 10;
-  const spires = new THREE.InstancedMesh(spireGeo, mats.rockUnder, spireCount);
-  for (let i = 0; i < spireCount; i++) {
-    const a = 0.55 + (i / spireCount) * (Math.PI * 2 - 1.1);
-    const angleShifted = a - Math.PI * 0.5;
-    const dist = 128 + (i % 3) * 32;
-    const h = 14 + (i % 4) * 34;
-    dummy.position.set(Math.cos(angleShifted) * dist, h, Math.sin(angleShifted) * dist);
-    dummy.rotation.set(i * 0.3, angleShifted, (i % 2 === 0 ? 1 : -1) * 0.14);
-    const s = 0.8 + (i % 3) * 0.35;
-    dummy.scale.set(s, s * 1.9, s * 0.9);
-    dummy.updateMatrix();
-    spires.setMatrixAt(i, dummy.matrix);
-  }
-  spires.instanceMatrix.needsUpdate = true;
-  spires.frustumCulled = false;
-  spires.computeBoundingSphere();
-  worldGroup.add(spires);
+  // =========================================================
+  // 4-LAYER SKYBOUND MULTI-BACKGROUND PARALLAX ARCHITECTURE
+  // Floating mini-sanctuaries, broken aqueducts, tilted spires & colossal sky halo rings
+  // =========================================================
+  const parallaxGroup = new THREE.Group();
+  const islTopGeo = trackG(new THREE.CylinderGeometry(1, 0.72, 0.8, 7));
+  const islRockGeo = trackG(new THREE.ConeGeometry(0.95, 2.6, 6));
+  const templePillarGeo = trackG(new THREE.BoxGeometry(0.35, 3.2, 0.35));
+  const aqueductGeo = trackG(new THREE.BoxGeometry(10, 1.1, 1.8));
+  const ringMat = trackM(
+    new THREE.MeshStandardMaterial({
+      color: location.shaderMode === 'aurora' ? 0x62d9e8 : location.shaderMode === 'ember' ? 0xd97336 : 0xe8bf68,
+      metalness: 0.8,
+      roughness: 0.28,
+      emissive: location.shaderMode === 'aurora' ? 0x165e6b : location.shaderMode === 'ember' ? 0x5c200b : 0x4d3a14,
+      emissiveIntensity: 0.35,
+    }),
+  );
 
-  // Rising atmospheric wind-wisps / ember sparks / frost crystals
-  const wispGeo = new THREE.BoxGeometry(0.06, 2.8, 0.06);
-  const wispMat = new THREE.MeshBasicMaterial({
-    color: location.wispColor,
-    transparent: true,
-    opacity: 0.28,
-    depthWrite: false,
-  });
-  const wispCount = 54;
-  const wispMesh = new THREE.InstancedMesh(wispGeo, wispMat, wispCount);
-  wispMesh.frustumCulled = false;
-  const wispData = Array.from({ length: wispCount }, () => ({
-    x: (Math.random() - 0.5) * 44,
-    y: Math.random() * 48,
-    z: (Math.random() - 0.5) * 44,
-    speed: 4 + Math.random() * 6,
-    phase: Math.random() * Math.PI * 2,
-  }));
-  worldGroup.add(wispMesh);
+  // Layer 1 (near-mid y=12..26): Floating mini-temples & aqueduct fragments
+  const layer1Count = isMobile ? 6 : 9;
+  for (let i = 0; i < layer1Count; i++) {
+    const a = (i / layer1Count) * Math.PI * 2 + 0.32;
+    const dist = 62 + (i % 3) * 14;
+    const y = 10 + (i % 4) * 5.2;
+    const isl = new THREE.Group();
+    isl.position.set(Math.cos(a) * dist, y, Math.sin(a) * dist);
+    isl.rotation.y = -a;
+    const sc = 4.6 + (i % 3) * 1.9;
+    const deck = new THREE.Mesh(islTopGeo, mats.materials.travertine);
+    deck.scale.set(sc, sc * 0.45, sc * 0.78);
+    const rock = new THREE.Mesh(islRockGeo, mats.rockUnder);
+    rock.rotation.x = Math.PI;
+    rock.scale.set(sc * 0.9, sc * 0.75, sc * 0.75);
+    rock.position.y = -sc * 1.1;
+    isl.add(deck, rock);
+    // Mini ruins silhouette on top
+    if (i % 2 === 0) {
+      const pL = new THREE.Mesh(templePillarGeo, mats.materials.marble);
+      pL.position.set(-sc * 0.35, 2.2, 0);
+      const pR = pL.clone();
+      pR.position.x = sc * 0.35;
+      const beam = new THREE.Mesh(aqueductGeo, mats.materials.terracotta);
+      beam.scale.set(sc * 0.1, 0.85, 0.7);
+      beam.position.set(0, 4.0, 0);
+      isl.add(pL, pR, beam);
+    } else {
+      const span = new THREE.Mesh(aqueductGeo, mats.materials.travertine);
+      span.scale.set(sc * 0.13, 1.0, 1.0);
+      span.position.set(0, 2.1, 0);
+      isl.add(span);
+    }
+    isl.frustumCulled = false;
+    parallaxGroup.add(isl);
+    floaters.push({ obj: isl, baseY: y, amp: 0.75, speed: 0.35 + (i % 3) * 0.08, phase: i * 1.4 });
+  }
+
+  // Layer 2 (mid y=42..68): Elevated monolith towers & sky bridges
+  const layer2Count = isMobile ? 6 : 10;
+  for (let i = 0; i < layer2Count; i++) {
+    const a = (i / layer2Count) * Math.PI * 2 + 0.15;
+    const dist = 94 + (i % 4) * 16;
+    const y = 38 + (i % 4) * 9.5;
+    const tower = new THREE.Group();
+    tower.position.set(Math.cos(a) * dist, y, Math.sin(a) * dist);
+    tower.rotation.set((i % 2 === 0 ? 1 : -1) * 0.06, -a, (i % 3 - 1) * 0.05);
+    const body = new THREE.Mesh(
+      trackG(new THREE.BoxGeometry(4.5 + (i % 3) * 1.5, 22 + (i % 4) * 6, 4.5)),
+      i % 2 === 0 ? mats.materials.marble : mats.materials.obsidian,
+    );
+    const cap = new THREE.Mesh(trackG(new THREE.ConeGeometry(4.2, 7.5, 4)), ringMat);
+    cap.position.y = 14 + (i % 4) * 3;
+    cap.rotation.y = Math.PI * 0.25;
+    tower.add(body, cap);
+    tower.frustumCulled = false;
+    parallaxGroup.add(tower);
+  }
+
+  // Layer 3: BIOME-UNIQUE colossal background sky architecture!
+  const ringCount = isMobile ? 6 : 8;
+  if (location.shaderMode === 'ember') {
+    // EMBER SPIRE: Colossal forged-iron canyon monolith ribs framing the molten climb!
+    const ribMat = trackM(
+      new THREE.MeshStandardMaterial({
+        color: 0x261816,
+        emissive: 0x7c2d12,
+        emissiveIntensity: 0.35,
+        roughness: 0.65,
+        metalness: 0.55,
+      }),
+    );
+    for (let i = 0; i < ringCount; i++) {
+      const t = i / (ringCount - 1);
+      const ry = 22 + t * (location.summitAltitude + 10);
+      const rib = new THREE.Group();
+      const leftPillar = new THREE.Mesh(trackG(new THREE.BoxGeometry(5.5, 44, 5.5)), ribMat);
+      leftPillar.position.set(-64, 0, 0);
+      const rightPillar = leftPillar.clone();
+      rightPillar.position.x = 64;
+      const cross = new THREE.Mesh(trackG(new THREE.BoxGeometry(132, 3.2, 4.0)), ringMat);
+      cross.position.set(0, 18, 0);
+      rib.add(leftPillar, rightPillar, cross);
+      rib.position.y = ry;
+      rib.rotation.y = (i % 2 === 0 ? 0.15 : -0.15);
+      rib.frustumCulled = false;
+      parallaxGroup.add(rib);
+    }
+  } else if (location.shaderMode === 'aurora') {
+    // FROST SANCTUM: Shimmering vertical teal/emerald aurora curtain ribbons + polar portal frames!
+    const curtainMat = trackM(
+      new THREE.MeshBasicMaterial({
+        color: 0x5eead4,
+        transparent: true,
+        opacity: 0.16,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    for (let i = 0; i < ringCount; i++) {
+      const a = (i / ringCount) * Math.PI * 2;
+      const curtain = new THREE.Mesh(
+        trackG(new THREE.PlaneGeometry(58, location.summitAltitude * 0.68)),
+        curtainMat,
+      );
+      curtain.position.set(Math.cos(a) * 112, location.summitAltitude * 0.42, Math.sin(a) * 112);
+      curtain.rotation.y = -a + Math.PI * 0.5;
+      curtain.frustumCulled = false;
+      parallaxGroup.add(curtain);
+      skyRings.push({ obj: curtain, speed: 0.015 * (i % 2 === 0 ? 1 : -1), bobPhase: i * 1.1 });
+    }
+  } else {
+    // SUNLIT CITADEL: Colossal golden sky halo rings scaling across the spiral megatower
+    for (let i = 0; i < ringCount; i++) {
+      const t = i / (ringCount - 1);
+      const ry = 24 + t * (location.summitAltitude + 10);
+      const rr = 58 + (i % 3) * 18;
+      const rt = 0.65 + (i % 2) * 0.25;
+      const rMesh = new THREE.Mesh(trackG(new THREE.TorusGeometry(rr, rt, 8, 48)), ringMat);
+      rMesh.position.y = ry;
+      rMesh.rotation.set(Math.PI * 0.5 + ((i % 2 === 0 ? 1 : -1) * 0.16), 0, ((i % 3 - 1) * 0.1));
+      rMesh.frustumCulled = false;
+      parallaxGroup.add(rMesh);
+      skyRings.push({ obj: rMesh, speed: (i % 2 === 0 ? 1 : -1) * (0.032 + (i % 3) * 0.01), bobPhase: i * 1.5 });
+    }
+  }
+
+  // Layer 4 (MULTIPLIED batched InstancedMesh Skybound background — huge scale, minimal draw calls!)
+  const multiIslCount = isMobile ? 32 : 56;
+  const multiIslDeck = new THREE.InstancedMesh(islTopGeo, mats.materials.travertine, multiIslCount);
+  const multiIslRock = new THREE.InstancedMesh(islRockGeo, mats.rockUnder, multiIslCount);
+  for (let i = 0; i < multiIslCount; i++) {
+    const a = i * 2.39996 + 0.4;
+    const dist = 68 + (i % 5) * 26 + ((i * 17) % 19);
+    const y = -6 + ((i * 13) % Math.max(40, location.summitAltitude + 34));
+    const sc = 3.2 + (i % 4) * 2.2;
+    const x = Math.cos(a) * dist;
+    const z = Math.sin(a) * dist;
+
+    dummy.position.set(x, y, z);
+    dummy.rotation.set(0, a, 0);
+    dummy.scale.set(sc, sc * 0.42, sc * 0.85);
+    dummy.updateMatrix();
+    multiIslDeck.setMatrixAt(i, dummy.matrix);
+
+    dummy.position.set(x, y - sc * 0.98, z);
+    dummy.rotation.set(Math.PI, a, (i % 2 === 0 ? 1 : -1) * 0.06);
+    dummy.scale.set(sc * 0.88, sc * 0.82, sc * 0.78);
+    dummy.updateMatrix();
+    multiIslRock.setMatrixAt(i, dummy.matrix);
+  }
+  multiIslDeck.instanceMatrix.needsUpdate = true;
+  multiIslRock.instanceMatrix.needsUpdate = true;
+  multiIslDeck.frustumCulled = false;
+  multiIslRock.frustumCulled = false;
+  parallaxGroup.add(multiIslDeck, multiIslRock);
+
+  // Multiplied distant sky monolith towers (clean flat-topped ruins — NO crystal crowns!)
+  const multiTowerCount = isMobile ? 16 : 26;
+  const multiTowerGeo = trackG(new THREE.BoxGeometry(4.2, 20, 4.2));
+  const multiTowers = new THREE.InstancedMesh(multiTowerGeo, mats.materials.travertine, multiTowerCount);
+  for (let i = 0; i < multiTowerCount; i++) {
+    const a = (i / multiTowerCount) * Math.PI * 2 + 0.11;
+    const dist = 114 + (i % 4) * 32;
+    const y = 8 + ((i * 19) % Math.max(40, location.summitAltitude + 26));
+    const hs = 0.72 + (i % 4) * 0.42;
+    const x = Math.cos(a) * dist;
+    const z = Math.sin(a) * dist;
+
+    dummy.position.set(x, y, z);
+    dummy.rotation.set(0, -a, (i % 3 - 1) * 0.04);
+    dummy.scale.set(0.85 + (i % 3) * 0.3, hs, 0.85 + (i % 3) * 0.3);
+    dummy.updateMatrix();
+    multiTowers.setMatrixAt(i, dummy.matrix);
+  }
+  multiTowers.instanceMatrix.needsUpdate = true;
+  multiTowers.frustumCulled = false;
+  parallaxGroup.add(multiTowers);
+  worldGroup.add(parallaxGroup);
 
   const particles = createParticlePool(scene, 140);
+  const detailField = buildDetailField(worldGroup, mats, location, isSoftwareGl, isMobile);
 
   return {
     group: worldGroup,
@@ -1350,21 +2303,29 @@ export function buildWorld(
     platformVisuals,
     cloudMesh,
     cloudItems,
-    wispMesh,
-    wispData,
     pennants,
+    spinners,
+    floaters,
+    skyRings,
     particles,
+    detailField,
+    lastCloudSync: -1,
     dispose: () => {
+      detailField.dispose();
       scene.remove(worldGroup);
       scene.remove(particles.mesh);
       disposableGeos.forEach((g) => g.dispose());
       disposableMats.forEach((m) => m.dispose());
+      matCache.forEach((m) => {
+        m.map?.dispose();
+        m.normalMap?.dispose();
+        m.roughnessMap?.dispose();
+        m.dispose();
+      });
       sky.mesh.geometry.dispose();
       sky.material.dispose();
       sea.mesh.geometry.dispose();
       sea.material.dispose();
-      wispGeo.dispose();
-      wispMat.dispose();
       particles.mesh.geometry.dispose();
       (particles.mesh.material as THREE.Material).dispose();
     },
@@ -1381,22 +2342,34 @@ export function syncWorldVisuals(
   playerY: number,
   activeCheckpointIndex: number,
   dt: number,
+  isMobile = false,
 ): void {
   world.sky.uniforms.uTime.value = simTime;
   world.sea.uniforms.uTime.value = simTime;
   mats.shaderTimeUniform.value = simTime;
 
-  // Update dynamic platforms
+  // Update dynamic platforms with strict zero-lag vertical culling for huge megatowers!
+  const cullDistY = isMobile ? 64 : 88;
   for (let i = 0; i < platforms.length; i++) {
     const p = platforms[i];
     const vis = world.platformVisuals.get(p.id);
     if (!vis) continue;
 
-    if (p.crumbleState === 'gone') {
-      // Keep crumble slab visibly readable as a regenerating amber wireframe ghost (never vanish!)
+    const dy = Math.abs(p.cy - playerY);
+    const keepVisible =
+      dy <= cullDistY || p.def.kind === 'summit' || p.def.kind === 'island';
+    if (!keepVisible) {
+      vis.group.visible = false;
+      if (vis.guideLine) vis.guideLine.visible = false;
+      continue;
+    }
+    if (vis.guideLine) vis.guideLine.visible = true;
+
+    if (p.crumbleState === 'gone' || p.blinkState === 'gone') {
       if (vis.lod) vis.lod.visible = false;
       if (vis.ghostMesh) vis.ghostMesh.visible = true;
       mats.crumbleGhost.opacity = 0.34 + Math.sin(simTime * 8) * 0.18;
+      vis.group.visible = true;
       vis.group.position.set(p.cx, p.cy, p.cz);
       vis.group.rotation.y = p.angle;
       continue;
@@ -1415,10 +2388,157 @@ export function syncWorldVisuals(
       }
     } else if (p.def.kind === 'crumble' && vis.mesh && vis.crumbleMatDefault && vis.mesh.material !== vis.crumbleMatDefault) {
       vis.mesh.material = vis.crumbleMatDefault;
+    } else if (p.def.kind === 'blink' && vis.mesh) {
+      if (p.blinkState === 'warn') {
+        vis.mesh.material = mats.crumbleWarn;
+      } else if (vis.blinkDefaultMat && vis.mesh.material !== vis.blinkDefaultMat) {
+        vis.mesh.material = vis.blinkDefaultMat;
+      }
     }
 
     vis.group.position.set(p.cx + shakeX, p.cy, p.cz + shakeZ);
     vis.group.rotation.y = p.angle;
+
+    if (vis.sweeperGroup) {
+      vis.sweeperGroup.rotation.y = p.sweeperAngle;
+    }
+    if (vis.windRings && p.def.wind) {
+      const h = p.def.wind.height;
+      for (let k = 0; k < vis.windRings.length; k++) {
+        const wr = vis.windRings[k];
+        const phase = ((simTime * 1.4 + k / vis.windRings.length) % 1);
+        wr.position.y = phase * h;
+        const sc = 0.85 + Math.sin(phase * Math.PI) * 0.25;
+        wr.scale.set(sc, sc, 1);
+      }
+    }
+    if (vis.ringGateMesh) {
+      vis.ringGateMesh.rotation.z = simTime * 1.6;
+      const ready = p.ringCooldown <= 0;
+      vis.ringGateMesh.scale.setScalar(ready ? 1 + Math.sin(simTime * 3.8) * 0.05 : 0.78);
+    }
+    if (vis.boostMat) {
+      vis.boostMat.emissiveIntensity = 0.75 + p.boostPulse * 1.6 + Math.sin(simTime * 6) * 0.2;
+    }
+
+    // Live animation: EMBER Conveyor tread bars
+    if (vis.conveyorBars && p.def.conveyor) {
+      const cv = p.def.conveyor;
+      const alongX = Math.abs(cv.dirX) > Math.abs(cv.dirZ);
+      const span = alongX ? p.def.w : p.def.d;
+      const dirSign = (alongX ? cv.dirX : cv.dirZ) >= 0 ? 1 : -1;
+      for (let k = 0; k < vis.conveyorBars.length; k++) {
+        const phase = (((simTime * Math.abs(cv.speed) * 0.22 * dirSign + k / vis.conveyorBars.length) % 1) + 1) % 1;
+        const pos = (phase - 0.5) * span * 0.88;
+        vis.conveyorBars[k].position.x = alongX ? pos : 0;
+        vis.conveyorBars[k].position.z = alongX ? 0 : pos;
+      }
+    }
+
+    // Live animation: EMBER Erupting Geyser Vent
+    if (vis.geyserColumn && vis.geyserCoreMat) {
+      if (p.geyserState === 'erupt') {
+        vis.geyserColumn.visible = true;
+        const pulse = 0.92 + Math.sin(simTime * 22) * 0.12;
+        vis.geyserColumn.scale.set(pulse, 1, pulse);
+        vis.geyserCoreMat.color.setHex(0xffd27a);
+      } else if (p.geyserState === 'warn') {
+        vis.geyserColumn.visible = false;
+        const blink = Math.sin(simTime * 20) > 0;
+        vis.geyserCoreMat.color.setHex(blink ? 0xffae33 : 0xd9480f);
+      } else {
+        vis.geyserColumn.visible = false;
+        vis.geyserCoreMat.color.setHex(0x6e1f0e);
+      }
+    }
+
+    // Live animation: EMBER Swinging Iron Pendulum Hammer
+    if (vis.pendulumPivot && p.def.pendulum) {
+      if (p.def.pendulum.axis === 'x') {
+        vis.pendulumPivot.rotation.z = p.pendulumAngle;
+      } else {
+        vis.pendulumPivot.rotation.x = -p.pendulumAngle;
+      }
+    }
+
+    // Live animation: FROST Dynamic Tilting Seesaw Bridge
+    if (vis.seesawGroup && p.def.seesaw) {
+      if (p.def.seesaw.axis === 'x') {
+        vis.seesawGroup.rotation.z = -p.seesawTilt;
+      } else {
+        vis.seesawGroup.rotation.x = p.seesawTilt;
+      }
+    }
+
+    // Live animation: FROST Blizzard Crosswind Gust Ribbons
+    if (vis.gustRibbons && p.def.gust) {
+      const gt = p.def.gust;
+      const mag = Math.hypot(gt.dirX, gt.dirZ) || 1;
+      const dx = gt.dirX / mag;
+      const dz = gt.dirZ / mag;
+      for (let k = 0; k < vis.gustRibbons.length; k++) {
+        const phase = ((simTime * 1.65 + k / vis.gustRibbons.length) % 1);
+        const offset = (phase - 0.5) * gt.radius * 2.1;
+        vis.gustRibbons[k].position.x = dx * offset;
+        vis.gustRibbons[k].position.z = dz * offset;
+      }
+    }
+
+    // Live animation: INSIDE / Little Nightmares Watcher Eye Searchlight
+    if (vis.searchlightPivot && vis.searchlightConeMat && vis.searchlightEyeMat) {
+      vis.searchlightPivot.rotation.y = p.searchlightAngle - p.angle;
+      if (p.searchlightAlert) {
+        vis.searchlightConeMat.color.setHex(0xff2e2e);
+        vis.searchlightConeMat.opacity = 0.34 + Math.sin(simTime * 34) * 0.08;
+        vis.searchlightEyeMat.color.setHex(0xff5252);
+        vis.searchlightEyeMat.emissive.setHex(0xe60000);
+        vis.searchlightEyeMat.emissiveIntensity = 2.4;
+      } else {
+        vis.searchlightConeMat.color.setHex(0xffdf99);
+        vis.searchlightConeMat.opacity = 0.19;
+        vis.searchlightEyeMat.color.setHex(0xfff3c4);
+        vis.searchlightEyeMat.emissive.setHex(0xffb347);
+        vis.searchlightEyeMat.emissiveIntensity = 1.45;
+      }
+    }
+
+    // Live animation: INSIDE Heavy Hydraulic Piston Press
+    if (vis.pistonHead && vis.pistonEdgeMat) {
+      vis.pistonHead.position.y = p.pistonHeight;
+      if (p.pistonState === 'slam') {
+        vis.pistonEdgeMat.color.setHex(0xff3838);
+        vis.pistonEdgeMat.emissive.setHex(0xc90000);
+        vis.pistonEdgeMat.emissiveIntensity = 1.85;
+      } else if (p.pistonState === 'warn') {
+        const blink = Math.sin(simTime * 28) > 0;
+        vis.pistonEdgeMat.color.setHex(blink ? 0xffc048 : 0xd9480f);
+        vis.pistonEdgeMat.emissive.setHex(blink ? 0xff9f1a : 0x7f1d1d);
+        vis.pistonEdgeMat.emissiveIntensity = blink ? 1.7 : 0.45;
+      } else {
+        vis.pistonEdgeMat.color.setHex(0xd9822b);
+        vis.pistonEdgeMat.emissive.setHex(0x8a3a08);
+        vis.pistonEdgeMat.emissiveIntensity = 0.42;
+      }
+    }
+
+    // Live animation: INSIDE Low Sonic Shockwave Pulse Ring
+    if (vis.shockwaveRing && vis.shockwaveMat && p.def.shockwave) {
+      if (p.shockwaveActive && p.shockwaveRadius > 0.15) {
+        vis.shockwaveRing.visible = true;
+        vis.shockwaveRing.scale.setScalar(p.shockwaveRadius);
+        const fade = Math.max(0.18, 1 - p.shockwaveRadius / p.def.shockwave.maxRadius);
+        vis.shockwaveMat.opacity = fade * 0.92;
+      } else {
+        vis.shockwaveRing.visible = false;
+      }
+    }
+
+    // Live animation: LITTLE NIGHTMARES Swaying Hanging Lantern Cage
+    if (vis.lanternCagePivot && p.def.lanternCage) {
+      const ph = p.def.lanternCage.phase;
+      vis.lanternCagePivot.rotation.z = Math.sin(simTime * 1.45 + ph) * 0.14;
+      vis.lanternCagePivot.rotation.x = Math.cos(simTime * 1.12 + ph * 0.7) * 0.08;
+    }
 
     if (vis.bounceInner) {
       const pulse = p.bouncePulse;
@@ -1432,10 +2552,39 @@ export function syncWorldVisuals(
       const targetMat = active ? mats.checkpointActive : mats.checkpointIdle;
       if (vis.beaconOrb) {
         vis.beaconOrb.material = targetMat;
-        vis.beaconOrb.rotation.y = simTime * 1.4;
-        vis.beaconOrb.position.y = 2.25 + Math.sin(simTime * 2.4) * 0.18;
+        vis.beaconOrb.rotation.y = simTime * (active ? 2.4 : 1.0);
+        vis.beaconOrb.position.y = 2.35 + Math.sin(simTime * (active ? 3.2 : 1.9)) * 0.22;
+        const orbScale = active ? 1.05 + Math.sin(simTime * 5.0) * 0.08 : 0.96;
+        vis.beaconOrb.scale.setScalar(orbScale);
       }
-      if (vis.beaconRing) vis.beaconRing.material = targetMat;
+      if (vis.beaconRing) {
+        vis.beaconRing.material = targetMat;
+        vis.beaconRing.rotation.z = simTime * (active ? 1.6 : 0.55);
+      }
+      if (vis.beaconRingOuter) {
+        vis.beaconRingOuter.material = targetMat;
+        vis.beaconRingOuter.rotation.z = -simTime * (active ? 1.85 : 0.65);
+        vis.beaconRingOuter.rotation.x = Math.PI * 0.5 + Math.sin(simTime * (active ? 2.1 : 1.1)) * 0.28;
+        vis.beaconRingOuter.position.y = active ? 1.6 + Math.sin(simTime * 2.8) * 0.35 : 1.35;
+      }
+      if (vis.beaconPulseRing && vis.beaconPulseMat) {
+        const cycle = (simTime * (active ? 1.15 : 0.55)) % 1;
+        const s = 0.85 + cycle * (active ? 1.45 : 0.75);
+        vis.beaconPulseRing.scale.set(s, s, 1);
+        vis.beaconPulseMat.color.setHex(active ? 0xffd56b : 0x73e2f5);
+        vis.beaconPulseMat.opacity = (1 - cycle) * (active ? 0.72 : 0.32);
+      }
+      if (vis.beaconBeam && vis.beaconBeamMat) {
+        vis.beaconBeamMat.color.setHex(active ? 0xffd268 : 0x73e2f5);
+        vis.beaconBeamMat.opacity = active
+          ? 0.14 + Math.sin(simTime * 3.8) * 0.05
+          : 0.06 + Math.sin(simTime * 2.0) * 0.02;
+        vis.beaconBeam.scale.set(
+          active ? 1.05 + Math.sin(simTime * 3.2) * 0.05 : 0.8,
+          active ? 1.2 : 0.7,
+          active ? 1.05 + Math.sin(simTime * 3.2) * 0.05 : 0.8,
+        );
+      }
       if (vis.flagCloth) vis.flagCloth.material = targetMat;
     }
 
@@ -1445,7 +2594,7 @@ export function syncWorldVisuals(
       vis.astrolabeInner.rotation.x = simTime * 0.72;
       vis.astrolabeInner.rotation.y = -simTime * 0.5;
       vis.beaconOrb.rotation.y = simTime * 1.2;
-      vis.beaconOrb.position.y = 4.4 + Math.sin(simTime * 1.8) * 0.25;
+      vis.beaconOrb.position.y = 4.8 + Math.sin(simTime * 1.8) * 0.2;
     }
   }
 
@@ -1455,39 +2604,43 @@ export function syncWorldVisuals(
     f.rotation.y = Math.sin(simTime * 3.8 + i * 1.1) * 0.18;
   }
 
-  // Slowly orbit atmospheric clouds around the tower
-  for (let i = 0; i < world.cloudItems.length; i++) {
-    const c = world.cloudItems[i];
-    const ang = c.angle + simTime * c.speed;
-    _dummy.position.set(
-      Math.cos(ang) * c.radius,
-      c.baseY + Math.sin(simTime * 0.35 + c.bobPhase) * 0.9,
-      Math.sin(ang) * c.radius,
-    );
-    _dummy.rotation.set(0, ang * 0.4, 0);
-    _dummy.scale.set(c.sx, c.sy, c.sz);
-    _dummy.updateMatrix();
-    world.cloudMesh.setMatrixAt(i, _dummy.matrix);
+  // Spinning stage windmills, sundials, halos & obelisks
+  for (let i = 0; i < world.spinners.length; i++) {
+    const s = world.spinners[i];
+    s.obj.rotation[s.axis] = simTime * s.speed;
   }
-  world.cloudMesh.instanceMatrix.needsUpdate = true;
 
-  // Wind wisps follow player altitude band so air always feels alive
-  for (let i = 0; i < world.wispData.length; i++) {
-    const w = world.wispData[i];
-    w.y += w.speed * dt;
-    if (w.y > playerY + 26) w.y = playerY - 14 - Math.random() * 6;
-    if (w.y < playerY - 22) w.y = playerY + 18 + Math.random() * 8;
-    _dummy.position.set(
-      w.x + Math.sin(simTime * 0.7 + w.phase) * 1.2,
-      w.y,
-      w.z + Math.cos(simTime * 0.6 + w.phase) * 1.2,
-    );
-    _dummy.rotation.set(0, 0, 0);
-    _dummy.scale.set(1, 1, 1);
-    _dummy.updateMatrix();
-    world.wispMesh.setMatrixAt(i, _dummy.matrix);
+  // Gentle vertical bob on flames, floating obelisks & distant sanctuary islands
+  for (let i = 0; i < world.floaters.length; i++) {
+    const f = world.floaters[i];
+    f.obj.position.y = f.baseY + Math.sin(simTime * f.speed + f.phase) * f.amp;
   }
-  world.wispMesh.instanceMatrix.needsUpdate = true;
 
+  // Monumental rotating halo sky-rings framing the multi-layer background
+  for (let i = 0; i < world.skyRings.length; i++) {
+    const r = world.skyRings[i];
+    r.obj.rotation.z = Math.sin(simTime * r.speed + r.bobPhase) * 0.18 + simTime * r.speed * 0.25;
+  }
+
+  // Slowly orbit atmospheric clouds around the tower (throttled ~12Hz to keep Sprint silky smooth)
+  if (world.lastCloudSync < 0 || simTime - world.lastCloudSync >= (isMobile ? 0.085 : 0.05)) {
+    world.lastCloudSync = simTime;
+    for (let i = 0; i < world.cloudItems.length; i++) {
+      const c = world.cloudItems[i];
+      const ang = c.angle + simTime * c.speed;
+      _dummy.position.set(
+        Math.cos(ang) * c.radius,
+        c.baseY + Math.sin(simTime * 0.35 + c.bobPhase) * 0.9,
+        Math.sin(ang) * c.radius,
+      );
+      _dummy.rotation.set(0, ang * 0.4, 0);
+      _dummy.scale.set(c.sx, c.sy, c.sz);
+      _dummy.updateMatrix();
+      world.cloudMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    world.cloudMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  updateDetailField(world.detailField, simTime);
   world.particles.update(dt);
 }

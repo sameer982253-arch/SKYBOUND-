@@ -7,13 +7,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Smartphone } from 'lucide-react';
 import { GameHud } from './components/GameHud';
 import { LeaderboardModal } from './components/LeaderboardModal';
+import { LoadingScreen } from './components/LoadingScreen';
+import { LobbyMenu } from './components/LobbyMenu';
 import { PauseModal } from './components/PauseModal';
-import { TitleOverlay } from './components/TitleOverlay';
 import { TouchControls } from './components/TouchControls';
 import { VictoryModal } from './components/VictoryModal';
 import {
   createEntry,
-  getBestForMode,
   insertAndRankEntry,
   loadCallsign,
   loadLeaderboard,
@@ -24,22 +24,39 @@ import {
 } from './game/leaderboard';
 import { getLocation } from './game/levelData';
 import {
+  fetchPlayersDirectory,
   fetchRoomSummaries,
   fetchServerLeaderboard,
   MultiplayerClient,
 } from './game/multiplayer';
+import {
+  loadSavedOutfit,
+  loadSavedSettings,
+  saveOutfit,
+  saveSettings,
+} from './game/outfits';
 import { SkyboundEngine } from './game/SkyboundEngine';
 import type {
+  FriendInfo,
+  FriendRequestInfo,
   GameMode,
+  GameSettings,
   GameState,
   HudSnapshot,
   LeaderboardEntry,
   LocationId,
   MultiplayerStatus,
   NameplateProjection,
+  OutfitId,
+  PartyInviteInfo,
+  PartyState,
+  PlayerDirectoryEntry,
+  PlayType,
   RoomSummary,
   RunSnapshot,
+  SquadSize,
 } from './game/types';
+import { VoiceChatManager } from './game/voiceChat';
 
 const DEFAULT_LOC = getLocation('sunlit_citadel');
 
@@ -58,6 +75,7 @@ const INITIAL_HUD: HudSnapshot = {
   totalCheckpoints: DEFAULT_LOC.platforms.filter((p) => p.kind === 'checkpoint').length,
   dashCooldownRatio: 0,
   dashAvailable: true,
+  sprintActive: false,
   grounded: true,
   mode: 'assisted',
   speed: 0,
@@ -88,23 +106,48 @@ export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<SkyboundEngine | null>(null);
   const mpRef = useRef<MultiplayerClient | null>(null);
+  const voiceRef = useRef<VoiceChatManager | null>(null);
   const railDotRef = useRef<HTMLDivElement | null>(null);
   const railPeakRef = useRef<HTMLDivElement | null>(null);
   const railFillRef = useRef<HTMLDivElement | null>(null);
   const nameplatesContainerRef = useRef<HTMLDivElement | null>(null);
   const plateElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
 
+  const [isLoading, setIsLoading] = useState<boolean>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('autostart') !== '1';
+    } catch {
+      return true;
+    }
+  });
   const [gameState, setGameState] = useState<GameState>('title');
   const [mode, setMode] = useState<GameMode>('assisted');
+  const [playType, setPlayType] = useState<PlayType>('multiplayer');
+  const [squadSize, setSquadSize] = useState<SquadSize>(1);
+  const [outfitId, setOutfitId] = useState<OutfitId>(() => loadSavedOutfit());
+  const [settings, setSettings] = useState<GameSettings>(() => loadSavedSettings());
   const [locationId, setLocationId] = useState<LocationId>('sunlit_citadel');
   const [roomInput, setRoomInput] = useState<string>(DEFAULT_LOC.defaultRoom);
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [mpStatus, setMpStatus] = useState<MultiplayerStatus>(INITIAL_MP);
   const [copyToast, setCopyToast] = useState<string | null>(null);
 
+  // Social, Party & Voice states
+  const [friends, setFriends] = useState<FriendInfo[]>([]);
+  const [friendRequests, setFriendRequests] = useState<FriendRequestInfo[]>([]);
+  const [directory, setDirectory] = useState<PlayerDirectoryEntry[]>([]);
+  const [party, setParty] = useState<PartyState | null>(null);
+  const [incomingPartyInvite, setIncomingPartyInvite] = useState<PartyInviteInfo | null>(null);
+  const [micOn, setMicOn] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [muted, setMuted] = useState(false);
-  const [touchEnabled, setTouchEnabled] = useState<boolean>(() => detectTouchDevice());
+  const [isTouchDevice] = useState<boolean>(() => detectTouchDevice());
+  const [touchEnabled, setTouchEnabled] = useState<boolean>(
+    () => detectTouchDevice() || loadSavedSettings().showTouchOnDesktop,
+  );
   const [isSmallPortrait, setIsSmallPortrait] = useState(false);
 
   const [localEntries, setLocalEntries] = useState<LeaderboardEntry[]>(() => loadLeaderboard());
@@ -115,11 +158,21 @@ export default function App() {
   const [savedPeakRunId, setSavedPeakRunId] = useState<string | null>(null);
 
   const callsignRef = useRef(callsign);
+  const outfitIdRef = useRef(outfitId);
+  const settingsRef = useRef(settings);
   const localEntriesRef = useRef(localEntries);
   const locationIdRef = useRef(locationId);
+  const modeRef = useRef(mode);
+  const mpStatusRef = useRef(mpStatus);
+  const partyRef = useRef(party);
   callsignRef.current = callsign;
+  outfitIdRef.current = outfitId;
+  settingsRef.current = settings;
   localEntriesRef.current = localEntries;
   locationIdRef.current = locationId;
+  modeRef.current = mode;
+  mpStatusRef.current = mpStatus;
+  partyRef.current = party;
 
   const handleRailUpdate = useCallback((altRatio: number, peakRatio: number) => {
     const pct = `${(altRatio * 100).toFixed(2)}%`;
@@ -236,9 +289,15 @@ export default function App() {
     if (!el) return;
 
     const mp = new MultiplayerClient({
-      onStatus: (status) => setMpStatus(status),
+      onStatus: (status) => {
+        setMpStatus(status);
+        voiceRef.current?.setLocalId(status.playerId);
+      },
       onRemotePlayers: (players) => {
         engineRef.current?.setRemotePlayers(players);
+        const peerSet = new Set<string>(players.map((p) => p.id));
+        partyRef.current?.members.forEach((m) => peerSet.add(m.id));
+        voiceRef.current?.syncPeers(Array.from(peerSet));
       },
       onServerLeaderboard: (entries) => setServerEntries(entries),
       onRoomLocationSync: (loc, code) => {
@@ -246,8 +305,49 @@ export default function App() {
         setRoomInput(code);
         engineRef.current?.setLocation(loc);
       },
+      onSocialSync: (data) => {
+        setFriends(data.friends);
+        setFriendRequests(data.requests);
+        setDirectory(data.directory);
+      },
+      onPartyUpdate: (nextParty) => {
+        setParty(nextParty);
+        if (nextParty) {
+          setSquadSize(nextParty.maxSize);
+          setPlayType('multiplayer');
+        }
+        const peerSet = new Set<string>(mpStatusRef.current.players.map((p) => p.id));
+        nextParty?.members.forEach((m) => peerSet.add(m.id));
+        voiceRef.current?.syncPeers(Array.from(peerSet));
+      },
+      onPartyInvite: (invite) => setIncomingPartyInvite(invite),
+      onPartyStarted: ({ roomCode: pRoom, locationId: pLoc, mode: pMode }) => {
+        setIncomingPartyInvite(null);
+        setShowLeaderboard(false);
+        setVictoryRun(null);
+        setSavedPeakRunId(null);
+        setLocationId(pLoc);
+        setMode(pMode);
+        setRoomInput(pRoom);
+        mp.joinRoom(pRoom, pLoc, callsignRef.current, outfitIdRef.current);
+        engineRef.current?.startNewRun(pMode, pLoc);
+        setGameState('playing');
+      },
+      onVoiceSignal: (fromId, payload) => {
+        void voiceRef.current?.handleSignal(fromId, payload);
+      },
     });
     mpRef.current = mp;
+
+    const voice = new VoiceChatManager({
+      sendSignal: (targetId, payload) => mp.sendVoiceSignal(targetId, payload),
+      onStatusChange: (vs) => {
+        setMicOn(vs.micOn);
+        setSpeaking(vs.speaking);
+        setVoiceError(vs.error);
+      },
+    });
+    voiceRef.current = voice;
 
     const engine = new SkyboundEngine(el, {
       onHudUpdate: (snapshot) => setHud(snapshot),
@@ -271,6 +371,8 @@ export default function App() {
       onLocalStateEmit: (state) => mp.sendPlayerState(state),
     });
     engineRef.current = engine;
+    engine.setLocalOutfit(outfitIdRef.current);
+    engine.applySettings(settingsRef.current);
 
     // Connect immediately to default room + honor ?room= / ?loc= / ?autostart=1
     const params = new URLSearchParams(window.location.search);
@@ -288,16 +390,19 @@ export default function App() {
       engine.setLocation(initialLoc);
     }
     setRoomInput(initialRoom);
-    mp.connect(initialRoom, initialLoc, callsignRef.current);
+    mp.connect(initialRoom, initialLoc, callsignRef.current, outfitIdRef.current);
 
     if (params.get('autostart') === '1') {
       engine.startNewRun('assisted', initialLoc);
       setGameState('playing');
+      setIsLoading(false);
     } else {
       document.body.dataset.state = 'title';
     }
 
     return () => {
+      voice.dispose();
+      voiceRef.current = null;
       mp.dispose();
       mpRef.current = null;
       engine.dispose();
@@ -362,28 +467,112 @@ export default function App() {
     window.setTimeout(() => setCopyToast(null), 2200);
   }, [mpStatus.roomCode]);
 
+  const handleOutfitChange = useCallback((nextOutfit: OutfitId) => {
+    setOutfitId(nextOutfit);
+    saveOutfit(nextOutfit);
+    engineRef.current?.setLocalOutfit(nextOutfit);
+    mpRef.current?.setOutfit(nextOutfit);
+  }, []);
+
+  const handleSettingsChange = useCallback(
+    (next: GameSettings) => {
+      setSettings(next);
+      saveSettings(next);
+      engineRef.current?.applySettings(next);
+      setTouchEnabled(isTouchDevice || next.showTouchOnDesktop);
+    },
+    [isTouchDevice],
+  );
+
+  const handleToggleMic = useCallback(() => {
+    const peerSet = new Set<string>(mpStatusRef.current.players.map((p) => p.id));
+    partyRef.current?.members.forEach((m) => peerSet.add(m.id));
+    const wasOn = voiceRef.current?.isMicOn() ?? false;
+    void voiceRef.current?.toggleMic(Array.from(peerSet)).then((nowOn) => {
+      if (nowOn && !wasOn) {
+        setCopyToast('Mic ON');
+        window.setTimeout(() => setCopyToast(null), 1600);
+      } else if (!nowOn && wasOn) {
+        setCopyToast('Mic OFF');
+        window.setTimeout(() => setCopyToast(null), 1600);
+      } else {
+        setCopyToast(voiceRef.current?.getLastError() || 'Mic permission blocked — browser settings mein Allow karein');
+        window.setTimeout(() => setCopyToast(null), 3800);
+      }
+    });
+  }, []);
+
+  const handleRefreshDirectory = useCallback((search: string) => {
+    mpRef.current?.refreshSocial();
+    const myId = mpRef.current?.getClientId() ?? '';
+    void fetchPlayersDirectory(myId, search, 20).then((list) => {
+      if (list.length > 0) setDirectory(list);
+    });
+  }, []);
+
+  const handlePlayTypeChange = useCallback((pt: PlayType) => {
+    setPlayType(pt);
+    if (pt === 'solo') {
+      setSquadSize(1);
+      if (partyRef.current) mpRef.current?.leaveParty();
+    }
+  }, []);
+
+  const handleSquadSizeChange = useCallback((size: SquadSize) => {
+    setSquadSize(size);
+    if (partyRef.current) {
+      mpRef.current?.configureParty(size, locationIdRef.current, modeRef.current);
+    } else if (size > 1) {
+      mpRef.current?.createParty(size, locationIdRef.current, modeRef.current);
+    }
+  }, []);
+
+  const handleInviteToParty = useCallback(
+    (targetId: string) => {
+      const targetSize: SquadSize = squadSize > 1 ? squadSize : 2;
+      if (squadSize === 1) setSquadSize(2);
+      setPlayType('multiplayer');
+      mpRef.current?.inviteToParty(targetId, targetSize);
+      setCopyToast('Squad invite sent');
+      window.setTimeout(() => setCopyToast(null), 1800);
+    },
+    [squadSize],
+  );
+
   const handleStart = useCallback(() => {
     setShowLeaderboard(false);
     setVictoryRun(null);
     setSavedPeakRunId(null);
+
+    if (playType === 'multiplayer' && partyRef.current && partyRef.current.members.length > 1) {
+      mpRef.current?.startPartyMatch(locationIdRef.current, mode);
+      return;
+    }
+
+    if (playType === 'solo') {
+      const soloRoom = `SOLO${Math.floor(1000 + Math.random() * 9000)}`;
+      setRoomInput(soloRoom);
+      mpRef.current?.joinRoom(soloRoom, locationIdRef.current, callsignRef.current, outfitIdRef.current);
+    }
+
     engineRef.current?.startNewRun(mode, locationIdRef.current);
     setGameState('playing');
-  }, [mode]);
+  }, [mode, playType]);
 
-  // Title keyboard handshake (Enter / Space starts)
+  // Title keyboard handshake (Enter starts after loading)
   useEffect(() => {
-    if (gameState !== 'title' || showLeaderboard) return;
+    if (isLoading || gameState !== 'title' || showLeaderboard) return;
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-      if (e.code === 'Enter' || e.code === 'Space') {
+      if (e.code === 'Enter') {
         e.preventDefault();
         handleStart();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [gameState, showLeaderboard, handleStart]);
+  }, [isLoading, gameState, showLeaderboard, handleStart]);
 
   // Esc closes leaderboard modal or toggles resume when paused
   useEffect(() => {
@@ -468,7 +657,7 @@ export default function App() {
     saveLeaderboard([]);
   };
 
-  const bestForMode = getBestForMode(localEntries, mode, locationId);
+  const handleLoadingDone = useCallback(() => setIsLoading(false), []);
 
   return (
     <main className="relative h-full w-full overflow-hidden bg-[#132238]">
@@ -480,7 +669,7 @@ export default function App() {
       />
 
       {copyToast && (
-        <div className="pointer-events-none fixed left-1/2 top-4 z-50 -translate-x-1/2 rounded-lg bg-[#0f1826]/92 px-3.5 py-1.5 text-xs font-semibold text-[#5eead4] border border-[#5eead4]/40">
+        <div className="pointer-events-none fixed left-1/2 top-4 z-50 max-w-[90vw] -translate-x-1/2 rounded-lg bg-[#0f1826]/92 px-3.5 py-1.5 text-center text-xs font-semibold text-[#5eead4] border border-[#5eead4]/40">
           {copyToast}
         </div>
       )}
@@ -493,25 +682,62 @@ export default function App() {
         </div>
       )}
 
-      {gameState === 'title' && (
-        <TitleOverlay
+      {isLoading && <LoadingScreen onDone={handleLoadingDone} />}
+
+      {!isLoading && gameState === 'title' && (
+        <LobbyMenu
+          callsign={callsign}
+          outfitId={outfitId}
           mode={mode}
+          playType={playType}
+          squadSize={squadSize}
           locationId={locationId}
           roomCode={roomInput}
           rooms={rooms}
           onlineCount={mpStatus.onlineCount}
           connected={mpStatus.connected}
-          connectionError={mpStatus.error}
-          bestEntry={bestForMode}
+          playerId={mpStatus.playerId}
+          settings={settings}
+          micOn={micOn}
+          speaking={speaking}
+          voiceError={voiceError}
+          friends={friends}
+          requests={friendRequests}
+          directory={directory}
+          party={party}
+          incomingPartyInvite={incomingPartyInvite}
+          onCallsignChange={handleCallsignChange}
+          onOutfitChange={handleOutfitChange}
           onModeChange={handleModeChange}
+          onPlayTypeChange={handlePlayTypeChange}
+          onSquadSizeChange={handleSquadSizeChange}
           onLocationChange={handleLocationChange}
           onRoomCodeChange={setRoomInput}
           onJoinRoom={handleJoinRoom}
-          onStart={handleStart}
+          onSettingsChange={handleSettingsChange}
+          onToggleMic={handleToggleMic}
           onOpenLeaderboard={() => {
             fetchServerLeaderboard('all', 'all').then((list) => setServerEntries(list));
             setShowLeaderboard(true);
           }}
+          onRefreshDirectory={handleRefreshDirectory}
+          onSendFriendRequest={(targetId) => mpRef.current?.sendFriendRequest(targetId)}
+          onAcceptFriendRequest={(reqId) => mpRef.current?.acceptFriendRequest(reqId)}
+          onDeclineFriendRequest={(reqId) => mpRef.current?.declineFriendRequest(reqId)}
+          onRemoveFriend={(fid) => mpRef.current?.removeFriend(fid)}
+          onInviteToParty={handleInviteToParty}
+          onAcceptPartyInvite={(pid) => {
+            mpRef.current?.acceptPartyInvite(pid);
+            setIncomingPartyInvite(null);
+          }}
+          onDismissPartyInvite={() => setIncomingPartyInvite(null)}
+          onLeaveParty={() => mpRef.current?.leaveParty()}
+          onTogglePartyReady={() => {
+            const self = party?.members.find((m) => m.id === mpStatus.playerId);
+            mpRef.current?.setPartyReady(!self?.ready);
+          }}
+          onKickFromParty={(tid) => mpRef.current?.kickFromParty(tid)}
+          onStart={handleStart}
         />
       )}
 
@@ -520,6 +746,8 @@ export default function App() {
           <GameHud
             hud={hud}
             muted={muted}
+            micOn={micOn}
+            speaking={speaking}
             touchEnabled={touchEnabled}
             mpStatus={mpStatus}
             callsign={callsign}
@@ -529,6 +757,7 @@ export default function App() {
             railFillRef={railFillRef}
             onCopyRoom={handleCopyRoom}
             onToggleTouch={() => setTouchEnabled((v) => !v)}
+            onToggleMic={handleToggleMic}
             onToggleMute={() => engineRef.current?.toggleMute()}
             onCheckpointReturn={() => engineRef.current?.returnToCheckpoint()}
             onRestart={handleRestart}
@@ -542,6 +771,10 @@ export default function App() {
               touchInput={engineRef.current.touchInput}
               dashCooldownRatio={hud.dashCooldownRatio}
               dashAvailable={hud.dashAvailable}
+              sprintActive={hud.sprintActive}
+              onToggleSprint={(next) => engineRef.current?.setSprint(next)}
+              onDash={() => engineRef.current?.triggerDash()}
+              onUnlockAudio={() => engineRef.current?.unlockAudio()}
             />
           )}
         </>

@@ -21,9 +21,11 @@ export default defineConfig(() => {
           theme_color: '#0f1826',
           background_color: '#0b2859',
           display: 'fullscreen',
+          display_override: ['fullscreen', 'standalone'],
           orientation: 'landscape',
           start_url: '/',
           scope: '/',
+          prefer_related_applications: false,
           categories: ['games', 'action'],
           icons: [
             {
